@@ -11,7 +11,7 @@ Export a representative week of ES 06-24 Last ticks (Interval Tick, Price type L
 
 The runner creates a unique run directory, reuses the v11 pilot to build 2,000-record bars and produces edgelab-pilot.json with runtime, throughput, source record statistics and explicit limitations. Send only that JSON first. If the limited pilot passes, rerun without --limit-rows to cover the complete sample. Do not export the remaining quarters until parser format and throughput are established. Do not rerun multi-year Market Replay. Compare same-source bars to NinjaTrader and audit actual session coverage before promotion. No automatic repairs.
 
-The v11 five-field extras remain unclassified; native Last alone cannot certify executable bid/ask fills, exchange aggressor direction or queue position. 2,000 is a diagnostic bar size, not a strategy setting. A successful pilot is not a completed tick dataset.
+NinjaTrader five-field exports use timestamp;last;bid;ask;volume. The pilot flags fallback-shaped quotes (bid=last, ask=last+one tick). The uploaded May 20–24 2024 sample matched this shape on every record. Quote-derived features remain disabled; native Last alone cannot certify executable bid/ask fills, exchange aggressor direction or queue position. 2,000 is a diagnostic bar size, not a strategy setting. A successful pilot is not a completed tick dataset.
 
 ## Research protocol
 - Preserve original chronological boundaries: discovery before 2025-09-01 ET; previously inspected validation through 2026-06-14; reserved AI holdout from 2026-06-15. Earlier strategy experiments may have indirectly exposed all historical periods. Require genuinely new forward data.

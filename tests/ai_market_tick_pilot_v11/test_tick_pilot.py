@@ -16,7 +16,7 @@ def tick_line(t, price, volume=1, fields=3):
     stamp=t.strftime("%Y%m%d %H%M%S")+" 0000000"
     text=f"{stamp};{price};{volume}"
     if fields==5:
-        text+=";0;0"
+        text=f"{stamp};{price};{price};{Decimal(str(price))+TICK};{volume}"
     return text+"\n"
 
 
@@ -30,6 +30,14 @@ class NativeLastTickTests(unittest.TestCase):
         self.assertEqual(size,8)
         self.assertEqual(fields,3)
 
+    def test_actual_native_five_field_export(self):
+        t, fraction, price, size, fields = parse_tick(
+            "20240520 040001 5875321;5334.5;5334.5;5334.75;2", 1)
+        self.assertEqual(price, Decimal("5334.5"))
+        self.assertEqual(size, 2)
+        self.assertEqual(fields, 5)
+        self.assertEqual(fraction, 1)
+
     def test_price_size_bad_columns_and_negative_extra_fail(self):
         examples=[
             "20240611 140501;5400.10;1",
@@ -37,6 +45,8 @@ class NativeLastTickTests(unittest.TestCase):
             "20240611 140501;5400.25;1.25",
             "20240611 140501;5400.25;1;0",
             "20240611 140501;5400.25;1;0;-1",
+            "20240611 140501;5400.25;-1;5400.5;2",
+            "20240611 140501;5400.25;5400.1;5400.5;2",
             "20240611 140501;nan;1",
         ]
         for raw in examples:
@@ -73,7 +83,11 @@ class NativeLastTickTests(unittest.TestCase):
             output=ingest(source,"ES 06-24",root/"out",2)
             self.assertEqual(output["ticksRead"],4)
             self.assertEqual(output["threeFieldRecords"],3)
-            self.assertEqual(output["fiveFieldRecordsUnclassifiedExtras"],1)
+            self.assertEqual(output["fiveFieldRecords"],1)
+            self.assertEqual(output["totalReportedVolume"],10)
+            self.assertEqual(output["lastEqualsBidAskOneTickHigherRecords"],1)
+            self.assertEqual(output["quoteStatus"],"SYNTHETIC_FALLBACK_PATTERN")
+            self.assertFalse(output["quoteFeaturesAllowed"])
             self.assertEqual(output["completeTickBars"],2)
             self.assertTrue(output["stoppedBeforeValidationOrHoldout"])
             bars=pd.read_csv(output["tickBarsCsv"])
