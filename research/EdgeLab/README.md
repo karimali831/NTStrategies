@@ -28,3 +28,6 @@ Pilot runner + research configuration + a reference uncapped trailing-equity led
     python -m unittest discover -s research/EdgeLab/tests -v
 
 Next gate: verify local native tick sample and chart parity; then implement chunked storage and execution parity. Discovery remains blocked until those gates pass.
+
+## Tick storage milestone
+See [INGESTION.md](INGESTION.md) for the verified sample parity and new bounded Parquet ingestion command. Use that command next rather than repeating the pilot.

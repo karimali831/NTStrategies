@@ -1,0 +1,11 @@
+{
+  "schema": "edgelab-ingestion-plan-v1",
+  "sources": [
+    {
+      "contract": "ES 06-24",
+      "file": "ES 06-24.Last.txt",
+      "start_utc": "2024-05-20T04:00:00Z",
+      "end_utc": "2024-05-24T21:00:00Z"
+    }
+  ]
+}
