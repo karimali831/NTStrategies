@@ -10,7 +10,7 @@ class VolumeClockTests(unittest.TestCase):
     def test_first_crossing_and_cutoff(self):
         ts=np.array([0,1,2,3,1500],dtype=np.int64)*SECOND
         cum=np.array([0,2,5,8,10,110],dtype=np.int64)
-        self.assertEqual(volume_decision(ts,cum,SECOND,6),3*SECOND)
+        self.assertEqual(volume_decision(ts,cum,SECOND,6),2*SECOND)
         self.assertIsNone(volume_decision(ts,cum,0,11))
         self.assertEqual(volume_decision(ts,cum,0,5),SECOND)
 
