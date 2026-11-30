@@ -28,3 +28,5 @@ Send edgelab-event-v4-*.json. No new dependencies. No NinjaTrader or live orders
 EdgeLab 2.0: no further single-market tuning under this budget. New NQ information pilot only; no new policy search. See INTERMARKET_2.md.
 
 NQ unavailable; intermarket pilot parked. Authorize one ES-only tick-path information ablation (v8, 16 fits, two fixed policies) as an explicit extension of the checkpoint. Same historical source, new representation, not independent evidence. See TICK_INTELLIGENCE_V8.md. No new parameter mining or reserve evaluation.
+
+V8 rejected: both policies breached, paired stressed greedy mean delta -2.94 USD and worse MAE in all four folds. V9 is one explicit additional extension, fixed-volume observation clock versus time-clock control; 16 fits, two policies, no grid search, no reserve. See VOLUME_CLOCK_V9.md. Keep Overnight Edge replay separate as a benchmark; later data used by other research may not be pristine holdout.
