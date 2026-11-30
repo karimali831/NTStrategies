@@ -35,7 +35,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(sampled_efficiency(ts,px,3,1),1.)
 
     def test_efficiency_failure(self):
-        # Net +9 over 3s, but total absolute movement 31.
-        r=self.check([90,110,90,99,99,99,99,99,99],3,98)
+        # Net +9 over 3s, but total absolute movement 49; then rebreak.
+        r=self.check([90,110,90,99,97,97,97,97,97],3,98)
         self.assertTrue(r["velocity_pass"])
         self.assertEqual(r["confirmation_index"],-1)
