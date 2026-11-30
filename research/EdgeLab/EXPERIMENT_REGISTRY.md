@@ -1,0 +1,22 @@
+# EdgeLab research register
+
+Primary: one ES, >= USD 10k net per complete year and intraday trailing DD strictly below USD 2k. Secondary: >= USD 5k under the same constraint. Relay/MES allocation must be evaluated separately with actual MES costs, execution and account state. Never promote a failed ES baseline using hypothetical resizing.
+
+Development folds ES 09-24, 12-24, 03-25, 06-25 have now been repeatedly inspected. ES 09-25 remains reserved and September 2025 onward excluded; earlier separate projects may have indirectly exposed these periods. Genuine future evidence is required.
+
+| Round | Research budget | Result |
+|---|---|---|
+| v1 | 96 ML fits, 10 configurations including controls | All six active policies breached and lost under stress; no candidate |
+| v2 | 96 repeated fits, zero new policy searches | Calibration/ranking diagnostic; positive-score bins negative stressed expectancy |
+| v3 | 64 ML fits, 12 configurations plus flat | All six active policies breached and lost under stress; best baseline shadow -8145 USD, stressed -11470 USD; controls flat |
+| v4 | 192 rules per training fold, two outer selectors plus flat | Pending |
+
+V4 changes the question from generic five-minute return prediction to event-triggered rule mining. Eight event types, follow/fade, four ET windows, three stop/target/horizon combinations. Candidate count 192, not 192 independent hypotheses. Crossing requires two consecutive valid decisions and finite known levels. Same five-minute decision grid and warmup retained, no tick-instant entries. Stop/target horizons 16/24/30min, 24/36/60min, 24/48/90min; actual costs and overshoot can exceed nominal risk. Generate new tick outcomes only on event decisions, no new export. Fixed training-only selection; one rule or flat per fold. Signal selector tests worst-contract stressed expectancy with minimum sample and no selected censors. Risk selector adds shared-account constraints. No test-set ranking of the 192 individual rules, no ML fits in this round. Report both policies, never promote on development data alone.
+
+Budget decision: v4 plus at most two further materially distinct development families (e.g., event-conditioned ML or regime portfolio; choose based on diagnostic evidence), then review whether there is credible signal before further reuse. This is a research checkpoint, not a guarantee of success or a commitment to exhaust arbitrary parameter combinations. Do not spend untouched data to rescue failures.
+
+Run from root:
+    python -m unittest discover -s research/EdgeLab/tests -v
+    python .\research\EdgeLab\event_discovery_v4.py --report "<outcomes report>" --manifest "<ingestion manifest>" --audit "<audit report>" --v3-report "<v3 report>" --output-dir "<Discovery folder>"
+
+Send edgelab-event-v4-*.json. No new dependencies. No NinjaTrader or live orders.
