@@ -26,3 +26,5 @@ Run from root:
 Send edgelab-event-v4-*.json. No new dependencies. No NinjaTrader or live orders.
 
 EdgeLab 2.0: no further single-market tuning under this budget. New NQ information pilot only; no new policy search. See INTERMARKET_2.md.
+
+NQ unavailable; intermarket pilot parked. Authorize one ES-only tick-path information ablation (v8, 16 fits, two fixed policies) as an explicit extension of the checkpoint. Same historical source, new representation, not independent evidence. See TICK_INTELLIGENCE_V8.md. No new parameter mining or reserve evaluation.
