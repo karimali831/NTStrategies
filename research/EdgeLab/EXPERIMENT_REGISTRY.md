@@ -13,7 +13,7 @@ Development folds ES 09-24, 12-24, 03-25, 06-25 have now been repeatedly inspect
 | v5 attrition audit | Same 192 rules, zero new policy searches | 156 active rules; zero stress-positive; diagnostic only, no new family |
 
 | v6 | 72 response rules, at most one frozen candidate | 0 baseline or stress-positive known outcomes; no selection |
-| v7 | 24 clock-anchored rules, at most one frozen candidate | Pending; final new family before checkpoint |
+| v7 | 24 clock-anchored rules, at most one frozen candidate | No selected rule; 1 stress-positive shadow rule failed risk; checkpoint reached |
 
 V4 changes the question from generic five-minute return prediction to event-triggered rule mining. Eight event types, follow/fade, four ET windows, three stop/target/horizon combinations. Candidate count 192, not 192 independent hypotheses. Crossing requires two consecutive valid decisions and finite known levels. Same five-minute decision grid and warmup retained, no tick-instant entries. Stop/target horizons 16/24/30min, 24/36/60min, 24/48/90min; actual costs and overshoot can exceed nominal risk. Generate new tick outcomes only on event decisions, no new export. Fixed training-only selection; one rule or flat per fold. Signal selector tests worst-contract stressed expectancy with minimum sample and no selected censors. Risk selector adds shared-account constraints. No test-set ranking of the 192 individual rules, no ML fits in this round. Report both policies, never promote on development data alone.
 
@@ -24,3 +24,5 @@ Run from root:
     python .\research\EdgeLab\event_discovery_v4.py --report "<outcomes report>" --manifest "<ingestion manifest>" --audit "<audit report>" --v3-report "<v3 report>" --output-dir "<Discovery folder>"
 
 Send edgelab-event-v4-*.json. No new dependencies. No NinjaTrader or live orders.
+
+EdgeLab 2.0: no further single-market tuning under this budget. New NQ information pilot only; no new policy search. See INTERMARKET_2.md.
