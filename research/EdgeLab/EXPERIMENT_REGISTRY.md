@@ -36,3 +36,5 @@ V9 completed and rejected (report edgelab-volume-clock-v9-6ab23e8baf46.json, rev
 V10: user-directed tick-native level rejection and momentum research extension. Three causal reference families, fixed bracket, two timing policies and one fixed logistic gate, latency sensitivity only. Previously inspected development history; no reserve or promotion. See LEVEL_REJECTION_V10.md.
 
 V10 rejected: 2,411 reclaims, five confirmed; immediate 250ms -51,375/-90,875 USD shadow, confirmed four losses, ML eight trades -40/-240. Momentum audit only, initial training contracts, zero new policy searches. See LEVEL_REJECTION_AUDIT.md.
+
+Chart gallery reviewed: 12 images, 192 initial sessions, six large impulse examples outside v10 morning window. V11 momentum-transition diagnostic only on first three contracts, fixed descriptive rules, no new policy search or promotion. See MOMENTUM_TRANSITION_V11.md.
