@@ -109,11 +109,12 @@ def build(source,audit,root):
         grids=[sequence_grid(ts,px,vol,lo,hi,s) for s in SCALES]
         minute_counts=np.bincount(((ts-lo)//MINUTE).astype(np.int64),minlength=(hi-lo)//MINUTE)
         empty=np.flatnonzero(minute_counts==0)
+        gap_times=ts[1:][np.diff(ts)>GAP]
         for minute in range(930,1290):
             t=int(lo+minute*MINUTE)
             counts["scheduled"]+=1
             x=sequences_at(grids,minute)
-            if x is None:
+            if x is None or np.searchsorted(gap_times,t,side="left")!=np.searchsorted(gap_times,t-60*MINUTE,side="right"):
                 counts["missing_context"]+=1
                 continue
             # Minute close availability is only used to censor labels, never features.
@@ -392,11 +393,10 @@ def evaluate(data):
             info={"symbolic_tree":{"rules":export_text(tree,feature_names=names)}}
             pred["temporal_cnn"],info["temporal_cnn"]=cnn_predict(a,minute,y,b,tm,seed)
             pred["cluster"],info["cluster"]=cluster_predict(ax,y,bx,seed)
-            ix,im,iy,_=train_arrays(data[:k-1])
-            vx,vm,vy,_=train_arrays(data[k-1:k])
-            ic,_=compact(ix,im)
-            vc,_=compact(vx,vm)
-            pred["evolutionary_rule"],info["evolutionary_rule"]=rule_search(ic,iy,vc,vy,cz,names,seed)
+            inner_end=len(x)-int(known(data[k-1]).sum())
+            if inner_end<100 or len(x)-inner_end<100:
+                raise ValueError("insufficient inner rule research data")
+            pred["evolutionary_rule"],info["evolutionary_rule"]=rule_search(cx[:inner_end],y[:inner_end],cx[inner_end:],y[inner_end:],cz,names,seed)
             mask=known(test)
             actual=test["net_pnl_cents"][:,1::2]
             actions={m:choose(p) for m,p in pred.items()}
@@ -463,7 +463,7 @@ def run(manifest_path,audit_path,output_dir):
         "eligible_for_later_confirmation_review":[r["policy"] for r in results if r["eligible_for_later_confirmation_review"]],
         "elapsed_seconds":round(time.perf_counter()-start,3),
         "notes":["Seven previously used development contracts only; reserve and later data not decoded. No independent confirmation or annual performance claim.",
-                 "60-second opportunity grid, no setup gate. 60 completed bins each of 1s/10s/60s Last returns/range/volume/records/age, no future data. Empty bins retain last observed price, zero activity; reject >60s stale context.",
+                 "60-second opportunity grid, no setup gate. 60 completed bins each of 1s/10s/60s Last returns/range/volume/records/age, no future data. Empty bins retain last observed price, zero activity; reject >60s stale context or a prior interprint gap over 60s.",
                  "Four fixed actions, one ES, bracket triggers relative to slipped entry, market-trigger exit with adverse slippage; 250ms delay and <=5s entry wait. Time deadline relative to delayed decision, not fill. Shared audited path proxy.",
                  "Censor future empty minute or >60s gap; no-entry zero. Complete-case stressed labels shared by all model fits; excluded counts reported. Missing outcome not silently counted as profit.",
                  "All models predict stressed net cents except evolutionary rule, which proposes one conditional action. Train earlier contracts only. Full contract separation; no threshold/architecture selection from outer folds.",
