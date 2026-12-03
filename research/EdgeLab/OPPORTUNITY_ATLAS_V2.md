@@ -1,0 +1,15 @@
+# Opportunity Atlas v2 — market response intelligence
+
+User-approved redesign after negative v1 sequence, direction and similarity findings. Preserve v1, audited Last store and all earlier negative evidence. No new data, reserve access, live orders or strategy modification.
+
+Build a compact outcome atlas every five minutes 09:30–14:55 ET. Fixed horizons 1/5/15/30/60 minutes from first Last strictly after decision +250ms (max wait 5s); fixed-horizon exit max wait 5s; >60s interprint gap censors unresolved paths, preserve early labels. Record signed raw return, positive up/down excursions, entry/exit timestamps and status. No bracket; excursions describe both directions until horizon, not an executable best exit. No-entry is zero, unknown is masked. Costs $30/$55 as sensitivity proxies only; actual NinjaTrader commissions/slippage require separate measured calibration.
+
+Local inputs: same compact sequence features as Atlas v1, scaled movement/range by mean prior 60 completed one-minute ranges, floor 1 tick; include scale. Extra context: overnight and cash structure, prior eligible cash session high/low/close/open return/range/POC/VWAP, three eligible cash session summaries, trailing 60m volume profile POC/VWAP/rank/value-area location/relative volume. Prior summaries reset at contract boundary or known invalid eligible cash session. Calendar ages and availability explicit, no claim adjacent calendar session; no quote features. Current-session volume computed strictly before decision; prior summaries only updated after current session decisions. Value area 70% contiguous expansion, lower-price tie break.
+
+Fixed four expanding development folds, seven previously inspected contracts. Primary target only 15m signed response divided by causal volatility scale. Other horizons descriptive, not candidates. Zero and time-of-day prior controls, ridge and shallow histogram boosting local vs identical context-augmented models, 16 fits. Same eligible rows, same labels. Evaluate MAE, MSE, directional accuracy, fixed score bins, paired context/local and context/prior scaled MAE differences, descriptive session resampling. Fixed gross six-tick gate ($75, $20 expected stressed net), known selected response means and unknown counts; overlapping responses are not portfolio PnL. No post-hoc threshold or horizon selection, no automatic promotion. If no credible predictive improvement or cost-covering response, do not implement trading strategy from this report.
+
+Run:
+    python -m unittest discover -s research/EdgeLab/tests -v
+    python .\\research\\EdgeLab\\opportunity_atlas_v2.py --manifest "<manifest>" --audit "<audit>" --output-dir "<AtlasV2>"
+
+Upload edgelab-opportunity-atlas-v2.zip, containing report and compact seven contract NPZ datasets including per-decision outer predictions. No extra dependencies beyond existing discovery environment. No raw tick uploads. Unique run directory. No resume yet. Future risk validation must simulate actual brackets, continuous trailing drawdown and independent data; one ES, $5k annual minimum ($10k preferred), strictly below $2k DD. This run cannot certify those goals.
