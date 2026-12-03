@@ -284,6 +284,8 @@ def fit_predict(train,test,kind,context):
 
 def metrics(d,p):
     y,known=target(d)
+    if not known.any():
+        raise ValueError("no known primary test responses")
     actual=d["path_ticks"][:,PRIMARY,0]
     status=d["status"][:,PRIMARY]
     pred=p*d["scale"]
@@ -322,6 +324,8 @@ def paired(d,a,b):
     Resample whole sessions, not individual overlapping observations.
     """
     y,k=target(d)
+    if not k.any():
+        raise ValueError("no jointly known responses")
     delta=np.abs(a-y)-np.abs(b-y)
     days=np.unique(d["session"])
     sums=np.array([delta[k&(d["session"]==day)].sum() for day in days])
@@ -377,6 +381,13 @@ def run(manifest_path,audit_path,output_dir):
                 "paired_context_vs_time_prior":{kind:paired(test,preds["time_prior"],preds[kind+"_context"])
                                                                for kind in ("ridge","boost")}})
             print("Completed response fold:",test["contract"],flush=True)
+    pooled={key:np.concatenate([d[key] for d in data[3:]])
+            for key in ("ts","session","scale","status","path_ticks")}
+    aggregate={name:metrics(pooled,np.concatenate([d["prediction_"+name] for d in data[3:]]))[0]
+               for name in MODELS}
+    pooled_pairs={kind:paired(pooled,np.concatenate([d["prediction_"+kind+"_local"] for d in data[3:]]),
+                                  np.concatenate([d["prediction_"+kind+"_context"] for d in data[3:]]))
+                  for kind in ("ridge","boost")}
     for d,s in zip(data,sources,strict=True):
         path=dest/(d["contract"].replace(" ","_")+".npz")
         np.savez_compressed(path,**{k:v for k,v in d.items() if k!="contract"})
@@ -389,7 +400,8 @@ def run(manifest_path,audit_path,output_dir):
         "entry_exit_wait_seconds":5,"local_features":names,"additional_context_features":list(EXTRA_NAMES),
         "status_codes":list(STATUSES),"path_columns":["return_ticks","up_excursion_ticks","down_excursion_ticks"],
         "cost_proxies_cents":list(COSTS),"gate_gross_ticks":GATE_TICKS,"model_fits":16,
-        "sources":sources,"folds":folds,"elapsed_seconds":round(time.perf_counter()-start,3),
+        "sources":sources,"folds":folds,"aggregate_models":aggregate,
+        "aggregate_paired_context_vs_local":pooled_pairs,"elapsed_seconds":round(time.perf_counter()-start,3),
         "notes":["No strategy PnL or drawdown simulated. All markouts may overlap; no automatic promotion.",
             "Fixed clock grid, not on-each-tick signals; only 15m model fitting, other horizons descriptive.",
             "Raw Last reference entry/exit prints, no bracket or actual fills. 250ms delay, 5s wait, gaps >60s unknown; cost proxies deducted once on observed selected marks.",
