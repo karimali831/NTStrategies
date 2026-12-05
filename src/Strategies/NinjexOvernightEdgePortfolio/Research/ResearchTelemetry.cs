@@ -67,7 +67,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             "TradesToday,WinnersToday,LossesToday,DayGross,EntryPrice,ExitPrice,TradeGross,ExitName," +
             "RunId,Context5mBarEndET,SignalBarEndET,EntryExecutionTimeET,ProcessingState," +
             "PmhSweepTicks,PmhUpperWickTicks,OpeningGapTicks," +
-            "ReviewTradeId,SubmissionTimeET,ObservedSubmitPrice,PlannedStopTicks,PlannedTargetTicks,AbsoluteStopPrice,AbsoluteTargetPrice,EntryFilledQuantity";
+            "ReviewTradeId,SubmissionTimeET,ObservedSubmitPrice,PlannedStopTicks,PlannedTargetTicks,AbsoluteStopPrice,AbsoluteTargetPrice,EntryFilledQuantity," +
+            "ObservedMfeTicks,ObservedMaeTicks,ObservedMfeUSD,ObservedMaeUSD,ExcursionTickCount,ExcursionQuality,BreakEvenPath";
 
         public string EventType;
         public DateTime EventTime;
@@ -142,6 +143,14 @@ namespace NinjaTrader.NinjaScript.Strategies
         public double AbsoluteTargetPrice = double.NaN;
         public int EntryFilledQuantity = -1;
 
+        public double ObservedMfeTicks = double.NaN;
+        public double ObservedMaeTicks = double.NaN;
+        public double ObservedMfeUSD = double.NaN;
+        public double ObservedMaeUSD = double.NaN;
+        public int ExcursionTickCount = -1;
+        public string ExcursionQuality;
+        public string BreakEvenPath;
+
         public NinjexOvernightEdgeResearchRow Clone()
         {
             return (NinjexOvernightEdgeResearchRow)MemberwiseClone();
@@ -172,7 +181,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Csv(ProcessingState),
                 Number(PmhSweepTicks), Number(PmhUpperWickTicks), Number(OpeningGapTicks),
                 Csv(ReviewTradeId), SubmissionTime == Core.Globals.MinDate ? string.Empty : SubmissionTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
-                Number(ObservedSubmitPrice), Int(PlannedStopTicks), Int(PlannedTargetTicks), Number(AbsoluteStopPrice), Number(AbsoluteTargetPrice), Int(EntryFilledQuantity)
+                Number(ObservedSubmitPrice), Int(PlannedStopTicks), Int(PlannedTargetTicks), Number(AbsoluteStopPrice), Number(AbsoluteTargetPrice), Int(EntryFilledQuantity),
+                Number(ObservedMfeTicks), Number(ObservedMaeTicks), Number(ObservedMfeUSD), Number(ObservedMaeUSD), Int(ExcursionTickCount), Csv(ExcursionQuality), Csv(BreakEvenPath)
             };
 
             return string.Join(",", values);
@@ -278,6 +288,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             researchSignalSnapshots.Clear();
             pendingResearchSignal = null;
             activeResearchSignal = null;
+            reviewExcursion = null;
             ResetResearchPerturbationDailyState();
         }
 
@@ -491,6 +502,109 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
         }
 
+        // Observational single-contract path. Never submits or modifies orders.
+        private static readonly int[] ReviewBeTriggers = { 8, 12, 16, 20, 24, 28, 32, 36 };
+        private sealed class ReviewExcursion
+        {
+            public DateTime EntryTime;
+            public DateTime LastTime;
+            public double EntryPrice;
+            public double Mfe;
+            public double Mae;
+            public int Ticks;
+            public bool GapOrRegression;
+            public readonly DateTime[] Armed = new DateTime[ReviewBeTriggers.Length];
+            public readonly DateTime[] Returned = new DateTime[ReviewBeTriggers.Length];
+            public readonly double[] ReturnTicks = new double[ReviewBeTriggers.Length];
+        }
+
+        private ReviewExcursion reviewExcursion;
+
+        private void CaptureResearchExcursionTick(DateTime time, double price)
+        {
+            var p = reviewExcursion;
+            if (!EnableResearchTelemetry || researchTelemetryFaulted || p == null
+                || !activeTradeCounted || activeEntryFilledQuantity != 1
+                || !IsFinite(price) || TickSize <= 0)
+                return;
+
+            // Ignore cached ticks at/before the entry fill. Strictly later
+            // timestamps are required for a trigger followed by a return.
+            if (time <= p.EntryTime)
+                return;
+            if (time < p.LastTime)
+            {
+                p.GapOrRegression = true;
+                return;
+            }
+            if ((time - p.LastTime).TotalSeconds > 60)
+                p.GapOrRegression = true;
+            p.LastTime = time;
+            p.Ticks++;
+            var move = (activeTradeDirection == PendingDirection.Long
+                ? price - p.EntryPrice : p.EntryPrice - price) / TickSize;
+            p.Mfe = Math.Max(p.Mfe, move);
+            p.Mae = Math.Max(p.Mae, -move);
+            for (var i = 0; i < ReviewBeTriggers.Length; i++)
+            {
+                if (p.Armed[i] == default(DateTime) && move >= ReviewBeTriggers[i])
+                    p.Armed[i] = time;
+                else if (p.Armed[i] != default(DateTime) && p.Returned[i] == default(DateTime)
+                    && time > p.Armed[i] && move <= 0)
+                {
+                    p.Returned[i] = time;
+                    p.ReturnTicks[i] = move;
+                }
+            }
+        }
+
+        private void CompleteResearchExcursion(NinjexOvernightEdgeResearchRow row, DateTime time, double exitPrice)
+        {
+            var p = reviewExcursion;
+            reviewExcursion = null;
+            if (p == null || activeEntryFilledQuantity != 1 || TickSize <= 0
+                || !IsFinite(exitPrice) || time < p.EntryTime)
+            {
+                row.ExcursionQuality = "UnavailableOrNotSingleContract";
+                return;
+            }
+            var move = (activeTradeDirection == PendingDirection.Long
+                ? exitPrice - p.EntryPrice : p.EntryPrice - exitPrice) / TickSize;
+            row.ObservedMfeTicks = Math.Max(p.Mfe, move);
+            row.ObservedMaeTicks = Math.Max(p.Mae, -move);
+            var tickValue = TickSize * Instrument.MasterInstrument.PointValue;
+            row.ObservedMfeUSD = row.ObservedMfeTicks * tickValue;
+            row.ObservedMaeUSD = row.ObservedMaeTicks * tickValue;
+            row.ExcursionTickCount = p.Ticks;
+            var suspect = p.GapOrRegression || time < p.LastTime || (time - p.LastTime).TotalSeconds > 60;
+            row.ExcursionQuality = p.Ticks == 0 ? "NoInteriorTicks" : suspect ? "GapOrTimeRegression" : "ObservedLastTicks";
+            // Compact, invariant culture, one entry per threshold:
+            // trigger ticks | first trigger timestamp | first later return timestamp |
+            // signed return ticks | source (Last or actual ExitFill).
+            // Exit fill can demonstrate a return but cannot activate a new rule.
+            var parts = new string[ReviewBeTriggers.Length];
+            for (var i = 0; i < ReviewBeTriggers.Length; i++)
+            {
+                var armed = p.Armed[i];
+                var returned = p.Returned[i];
+                var ret = p.ReturnTicks[i];
+                var source = returned != default(DateTime) ? "Last" : "";
+                if (armed != default(DateTime) && returned == default(DateTime) && time > armed && move <= 0)
+                {
+                    returned = time;
+                    ret = move;
+                    source = "ExitFill";
+                }
+                parts[i] = string.Join("|",
+                    ReviewBeTriggers[i].ToString(CultureInfo.InvariantCulture),
+                    armed == default(DateTime) ? "" : armed.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+                    returned == default(DateTime) ? "" : returned.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+                    returned == default(DateTime) ? "" : ret.ToString("0.########", CultureInfo.InvariantCulture),
+                    source);
+            }
+            row.BreakEvenPath = string.Join(";", parts);
+        }
+
         private void RecordResearchEntryFill(DateTime time, double entryPrice)
         {
             if (!EnableResearchTelemetry || researchTelemetryFaulted)
@@ -517,6 +631,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             activeResearchSignal.DayGross = grossPnlToday;
             activeResearchSignal.EntryPrice = entryPrice;
             activeResearchSignal.EntryFilledQuantity = activeEntryFilledQuantity;
+            reviewExcursion = activeEntryFilledQuantity == 1 && IsFinite(entryPrice)
+                ? new ReviewExcursion { EntryTime = time, LastTime = time, EntryPrice = entryPrice }
+                : null;
             WriteResearchRow(activeResearchSignal);
             RegisterResearchPerturbationTrade(
                 activeResearchSignal,
@@ -546,6 +663,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             row.WinnersToday = winnersToday;
             row.LossesToday = lossesToday;
             row.DayGross = grossPnlToday;
+            CompleteResearchExcursion(row, time, exitPrice);
             WriteResearchRow(row);
             CompleteResearchPerturbationActualTrade(
                 time,

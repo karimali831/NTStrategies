@@ -31,6 +31,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             // Passive research-only equity/drawdown telemetry. Never gates orders.
             RecordResearchPortfolioDrawdownTick(time, price);
+            CaptureResearchExcursionTick(time, price);
 
 
             var timeValue =

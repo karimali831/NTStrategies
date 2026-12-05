@@ -3,7 +3,7 @@ from datetime import datetime,timedelta
 from pathlib import Path
 import sys,tempfile,unittest,zipfile,json
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from render_overnight_edge_trades import match,aggregate15,bracket,run
+from render_overnight_edge_trades import match,aggregate15,bracket,run,excursion_summary
 
 class ReviewTests(unittest.TestCase):
     def events(self):
@@ -28,6 +28,20 @@ class ReviewTests(unittest.TestCase):
         b=[(t+timedelta(minutes=i),r) for i in (5,10,15,20,30)]
         self.assertEqual(len(aggregate15(b)),1)
         self.assertEqual(aggregate15(b)[0][0],t+timedelta(minutes=15))
+
+    def test_excursion_summary_distinguishes_winners(self):
+        base={"ExcursionQuality":"ObservedLastTicks","EntryFilledQuantity":"1","ObservedMfeTicks":"32","ObservedMaeTicks":"20",
+              "BreakEvenPath":"8|2025-05-20 10:01:00.000|2025-05-20 10:02:00.000|0|Last"}
+        stop={**base,"ExitName":"Stop loss","TradeGross":"-250"}
+        win={**base,"ExitName":"Profit target","TradeGross":"500"}
+        unavailable={**stop,"ExcursionQuality":"NoInteriorTicks"}
+        s=excursion_summary([stop,win,unavailable])
+        self.assertEqual(s["usable_observed_paths"],2)
+        self.assertEqual(s["excluded_or_legacy"],1)
+        self.assertEqual(s["thresholds"][0]["stop_losses_mfe_at_least_trigger"],1)
+        self.assertEqual(s["thresholds"][0]["stop_losses_trigger_then_return"],1)
+        self.assertEqual(s["thresholds"][0]["winners_trigger_then_return"],1)
+        self.assertEqual(s["thresholds"][-1]["stop_losses_mfe_at_least_trigger"],0)
 
     def test_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:

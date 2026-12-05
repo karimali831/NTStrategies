@@ -217,6 +217,38 @@ def sha(path):
     return h.hexdigest()
 
 
+def excursion_summary(index):
+    """Observed single-contract trade excursions; never turn MFE into a fill."""
+    usable=[x for x in index if x.get("ExcursionQuality")=="ObservedLastTicks"
+            and num(x.get("ObservedMfeTicks")) is not None and num(x.get("ObservedMaeTicks")) is not None
+            and num(x.get("EntryFilledQuantity"))==1]
+    def stop(r):
+        return "stop loss" in (r.get("ExitName") or "").lower()
+    stops=[x for x in usable if stop(x)]
+    winners=[x for x in usable if num(x.get("TradeGross")) is not None and num(x["TradeGross"])>0]
+    table=[]
+    for threshold in (8,12,16,20,24,28,32,36):
+        def touches(x):
+            for part in (x.get("BreakEvenPath") or "").split(";"):
+                fields=part.split("|")
+                if len(fields)==5 and fields[0]==str(threshold):
+                    return bool(fields[1]),bool(fields[2])
+            return False,False
+        reached=[x for x in stops if num(x["ObservedMfeTicks"])>=threshold]
+        table.append({"trigger_ticks":threshold,"trigger_gross_usd_one_es":threshold*12.5,
+                      "stop_losses_mfe_at_least_trigger":len(reached),
+                      "stop_losses_trigger_then_return":sum(all(touches(x)) for x in stops),
+                      "winners_trigger_then_return":sum(all(touches(x)) for x in winners),
+                      "all_trigger_then_return":sum(all(touches(x)) for x in usable)})
+    return {"matched_trades":len(index),"usable_observed_paths":len(usable),
+            "excluded_or_legacy":len(index)-len(usable),"stop_losses":len(stops),
+            "gross_winners":len(winners),"thresholds":table,
+            "notes":["MFE/MAE are observed Last-price excursions plus actual exit fill, not guaranteed full tick coverage.",
+                     "Return requires a later timestamp after an observed trigger; actual exit fill can establish return, not activation.",
+                     "Gross winners and stop losses counted separately. No counterfactual order fill, net PnL or portfolio simulation.",
+                     "Excludes non-single-contract trades, no interior ticks, suspected >60s gaps or timestamp regression. Equal-entry timestamps intentionally excluded."]}
+
+
 def run(input_dir,output_dir,run_ids=None,limit=0):
     # Separate all instances and contracts by exact identity. Never merge replay reruns.
     events=defaultdict(list); bars=defaultdict(list); contexts=defaultdict(list)
@@ -297,6 +329,7 @@ def run(input_dir,output_dir,run_ids=None,limit=0):
                  "minute_bars":len(b1),"five_minute_bars":len(b5),"fifteen_minute_bars":len(b15),
                  "candidate_counts":[{"signal":s,"qualified":q,"portfolio_eligible":p,"count":n} for (s,q,p),n in sorted(candidates.items(),key=lambda v:str(v[0]))],
                  "matched_trade_gross_sum":sum(num(x["TradeGross"]) for _,e,x in pairs),
+                 "excursion_analysis":excursion_summary(index),
                  "warnings":dict(Counter(w for r in index for w in r["ReviewWarnings"].split(";") if w)),
                  "source_files":[{"name":p.name,"sha256":sha(p)} for p in sorted(source_files[k])],
                  "notes":["Per-instance exports, not a deduplicated portfolio or certified account path.",
