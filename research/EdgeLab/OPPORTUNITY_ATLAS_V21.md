@@ -1,0 +1,11 @@
+# Atlas v2.1 coverage correction
+
+V2 ran successfully (all seven uploaded NPZ hashes match) but kept only 12,012/28,908 scheduled decisions (182/438 complete eligible sessions); first three contracts retained 2,772/12,672 (42/192 sessions). All drops were missing_context. The strict overnight gap check was applied to every cash decision, disproportionately excluding quieter earlier contracts. In the prior ES 06-24 May 20–24 raw sample, full nights May 21, 22, 24 contain >60s gaps (26,25,1 respectively); May 23 does not, and only May 23 is present among those dates in v2. This is evidence of selection, not proof of feed corruption or legitimate inactivity.
+
+Preserve v2 unmodified. V2.1 changes only context availability handling: retain local-eligible decisions, use explicit overnight availability indicator and existing cash availability indicator when the corresponding range is not trustworthy. Zero placeholders are not asserted prices. Do not relax local freshness, prior cash summary checks, future outcome censors or fill proxies. Same 15m primary, five-minute grid, horizons, models, folds, threshold and costs. Report full sample plus descriptive original-eligibility subset (retrained models, not a pure same-model comparison); counts of masks. No new strategy or parameter search. Reused development history, no reserve.
+
+V2 aggregate gross/baseline/stress per selected mark (USD): time prior 21.49/-8.51/-33.51, ridge local 2.80/-27.20/-52.20, ridge context 9.31/-20.69/-45.69, boost local -26.37/-56.37/-81.37, boost context 32.34/2.34/-22.66. Zero baseline beats all models in scaled MAE; context worsens ridge and boost pooled MAE. No promotion. Context boost is net negative under stress on three of four folds. These are overlapping markouts, not account PnL.
+
+Run regression tests then:
+    python .\\research\\EdgeLab\\opportunity_atlas_v21.py --manifest "<manifest>" --audit "<audit>" --output-dir "<AtlasV2>"
+Upload edgelab-opportunity-atlas-v2.1.zip. No new dependencies. If this corrected-coverage experiment still provides no reliable economic/predictive advantage, stop this particular directional-response model family rather than repeatedly adjusting it. Measured costs and new hypotheses remain separate research decisions.
