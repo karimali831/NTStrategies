@@ -231,6 +231,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 OrderQuantity);
 
 
+            CaptureResearchSubmission(time, observedMarketPrice, resolvedStopTicks, resolvedTargetTicks,
+                verifiedLiveBracketApplied ? verifiedLiveBracket.StopPrice : double.NaN,
+                verifiedLiveBracketApplied ? verifiedLiveBracket.TargetPrice : double.NaN);
+
             if (direction
                 == PendingDirection.Long)
             {

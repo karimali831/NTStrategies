@@ -66,7 +66,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             "TimeFilterOk,ATRFilterOk,RangeFilterOk,OvernightWidthFilterOk,PremarketWidthFilterOk,EMAFilterOk," +
             "TradesToday,WinnersToday,LossesToday,DayGross,EntryPrice,ExitPrice,TradeGross,ExitName," +
             "RunId,Context5mBarEndET,SignalBarEndET,EntryExecutionTimeET,ProcessingState," +
-            "PmhSweepTicks,PmhUpperWickTicks,OpeningGapTicks";
+            "PmhSweepTicks,PmhUpperWickTicks,OpeningGapTicks," +
+            "ReviewTradeId,SubmissionTimeET,ObservedSubmitPrice,PlannedStopTicks,PlannedTargetTicks,AbsoluteStopPrice,AbsoluteTargetPrice,EntryFilledQuantity";
 
         public string EventType;
         public DateTime EventTime;
@@ -132,6 +133,15 @@ namespace NinjaTrader.NinjaScript.Strategies
         public double PmhUpperWickTicks = double.NaN;
         public double OpeningGapTicks = double.NaN;
 
+        public string ReviewTradeId;
+        public DateTime SubmissionTime = Core.Globals.MinDate;
+        public double ObservedSubmitPrice = double.NaN;
+        public int PlannedStopTicks = -1;
+        public int PlannedTargetTicks = -1;
+        public double AbsoluteStopPrice = double.NaN;
+        public double AbsoluteTargetPrice = double.NaN;
+        public int EntryFilledQuantity = -1;
+
         public NinjexOvernightEdgeResearchRow Clone()
         {
             return (NinjexOvernightEdgeResearchRow)MemberwiseClone();
@@ -160,7 +170,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 SignalBarEndTime == Core.Globals.MinDate ? string.Empty : SignalBarEndTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
                 EntryExecutionTime == Core.Globals.MinDate ? string.Empty : EntryExecutionTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
                 Csv(ProcessingState),
-                Number(PmhSweepTicks), Number(PmhUpperWickTicks), Number(OpeningGapTicks)
+                Number(PmhSweepTicks), Number(PmhUpperWickTicks), Number(OpeningGapTicks),
+                Csv(ReviewTradeId), SubmissionTime == Core.Globals.MinDate ? string.Empty : SubmissionTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+                Number(ObservedSubmitPrice), Int(PlannedStopTicks), Int(PlannedTargetTicks), Number(AbsoluteStopPrice), Number(AbsoluteTargetPrice), Int(EntryFilledQuantity)
             };
 
             return string.Join(",", values);
@@ -338,6 +350,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                     IsResearchPortfolioEligible(), GetResearchPortfolioBlockReason(false), qualifiedCount, null, pmhTimeOk, null, null, pmhMinAtrOk && pmhMaxAtrOk,
                     TickSize > 0 ? (premarketHigh - close) / TickSize : double.NaN, range1mTicks, bodyTicks, pmhEmaOk);
 
+            // Confirmation is the continuation candidate, not the earlier parent sweep.
+            // The PMH stage-event CSV retains the preceding state transitions.
+            if (pmhContinuationReady && pmhContinuationSignalTime == signalTime)
+                WriteCandidateResearchRow(signalTime, signalOpen, high, low, close, previousClose, minutesFromOpen, overnightWidthTicks, premarketWidthTicks,
+                    PmhContinuationModelName, PmhContinuationEntrySignal, PendingDirection.Long, true, selectedSignal == PmhContinuationEntrySignal,
+                    IsResearchPortfolioEligible(), GetResearchPortfolioBlockReason(false), qualifiedCount, null, null, null, null, null,
+                    TickSize > 0 ? (close - premarketHigh) / TickSize : double.NaN, range1mTicks, bodyTicks);
+
             if (rthCross)
                 WriteCandidateResearchRow(signalTime, signalOpen, high, low, close, previousClose, minutesFromOpen, overnightWidthTicks, premarketWidthTicks,
                     RthOpenModelName, RthOpenEntrySignal, PendingDirection.Short, rthQualified, selectedSignal == RthOpenEntrySignal,
@@ -431,6 +451,46 @@ namespace NinjaTrader.NinjaScript.Strategies
             pendingResearchSignal = null;
         }
 
+        // Research-only metadata captured before EnterLong/EnterShort; never modifies an order.
+        // Absolute prices are only populated for the existing verified-live override path.
+        private void CaptureResearchSubmission(DateTime time, double observedPrice, int stopTicks, int targetTicks,
+            double absoluteStop, double absoluteTarget)
+        {
+            if (!EnableResearchTelemetry || researchTelemetryFaulted)
+                return;
+            try
+            {
+                if (pendingResearchSignal == null)
+                {
+                    pendingResearchSignal = CreateBaseResearchRow(pendingSignalTime, pendingModelName, pendingEntrySignal, pendingDirection);
+                    pendingResearchSignal.SignalHigh = pendingSignalHigh;
+                    pendingResearchSignal.SignalLow = pendingSignalLow;
+                    pendingResearchSignal.SignalClose = pendingSignalClose;
+                    pendingResearchSignal.Atr5Ticks = pendingAtr5mTicks;
+                    pendingResearchSignal.Ema5Fast = pendingEmaFast5m;
+                    pendingResearchSignal.Ema5Slow = pendingEmaSlow5m;
+                    pendingResearchSignal.OvernightWidthTicks = pendingOvernightWidthTicks;
+                    pendingResearchSignal.PremarketWidthTicks = pendingPremarketWidthTicks;
+                    pendingResearchSignal.MinutesFromOpen = pendingMinutesFromOpen;
+                    // No invented signal-bar open, previous close, or earlier context timestamp.
+                    pendingResearchSignal.Context5mBarEndTime = Core.Globals.MinDate;
+                }
+                pendingResearchSignal.ReviewTradeId = Guid.NewGuid().ToString("N");
+                pendingResearchSignal.SubmissionTime = time;
+                pendingResearchSignal.ObservedSubmitPrice = observedPrice;
+                pendingResearchSignal.PlannedStopTicks = stopTicks;
+                pendingResearchSignal.PlannedTargetTicks = targetTicks;
+                pendingResearchSignal.AbsoluteStopPrice = absoluteStop;
+                pendingResearchSignal.AbsoluteTargetPrice = absoluteTarget;
+            }
+            catch (Exception ex)
+            {
+                researchTelemetryFaulted = true;
+                DisposeResearchTelemetry();
+                Diagnostic(time, "RESEARCH SUBMISSION METADATA DISABLED Error={0}", ex.Message);
+            }
+        }
+
         private void RecordResearchEntryFill(DateTime time, double entryPrice)
         {
             if (!EnableResearchTelemetry || researchTelemetryFaulted)
@@ -456,6 +516,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             activeResearchSignal.LossesToday = lossesToday;
             activeResearchSignal.DayGross = grossPnlToday;
             activeResearchSignal.EntryPrice = entryPrice;
+            activeResearchSignal.EntryFilledQuantity = activeEntryFilledQuantity;
             WriteResearchRow(activeResearchSignal);
             RegisterResearchPerturbationTrade(
                 activeResearchSignal,
@@ -479,6 +540,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             row.TradingDate = time.Date;
             row.ExitPrice = exitPrice;
             row.TradeGross = activeTradeGrossPnl;
+            row.EntryFilledQuantity = activeEntryFilledQuantity;
             row.ExitName = exitName ?? string.Empty;
             row.TradesToday = tradesToday;
             row.WinnersToday = winnersToday;
