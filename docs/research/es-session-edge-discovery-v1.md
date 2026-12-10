@@ -2,16 +2,16 @@
 
 **Date:** 2026-12-10  
 **Status:** Research design, not an implemented strategy or a profitability claim.  
-**Repository:** \`karimali831/NTStrategies\`.  
+**Repository:** `karimali831/NTStrategies`.  
 **Owner objective:** Discover a reproducible, profitable ES trading approach across the available 2023–2026 history; aim for at least **$10,000 net per full year** and **no more than $2,000 stitched intratrade drawdown** on one ES contract, subject to genuine execution costs and market-data limitations. If evidence cannot meet that bar, report **no viable strategy** rather than fitting the historical sample.
 
 ## Decision
 
-**Do not build an automated NT chart screenshot tool as the primary research engine.** We already own historical completed 1m/5m bars, session levels, event research, trade telemetry, some tick paths and an offline Matplotlib chart renderer (\`research/overnight-edge-trade-review\`, draft PR #76). Reuse those inputs and render three consistent, timestamp-frozen session snapshots **offline**, then build a causal **session features + market behaviour candidate + tick-execution validation** pipeline.
+**Do not build an automated NT chart screenshot tool as the primary research engine.** We already own historical completed 1m/5m bars, session levels, event research, trade telemetry, some tick paths and an offline Matplotlib chart renderer (`research/overnight-edge-trade-review`, draft PR #76). Reuse those inputs and render three consistent, timestamp-frozen session snapshots **offline**, then build a causal **session features + market behaviour candidate + tick-execution validation** pipeline.
 
 This avoids another 13-contract high-speed Playback just for images; it avoids a NinjaTrader UI/rendering dependency and retains reproducible machine-readable truth. The standalone exporter will be added **only** for identified input gaps (for example full Asia-session 1m or candidate-event tick windows).
 
-Do not change \`NinjexOvernightEdgePortfolio\`, \`NinjexOvernightStructurePortfolio\`, live templates, fills, or order safety while discovering new hypotheses. No strategy submits broker orders in Phase 1–4.
+Do not change `NinjexOvernightEdgePortfolio`, `NinjexOvernightStructurePortfolio`, live templates, fills, or order safety while discovering new hypotheses. No strategy submits broker orders in Phase 1–4.
 
 ## Why a different approach
 
@@ -29,12 +29,12 @@ Those two obvious-looking loss filters would discard genuine winning opportuniti
 
 ## Inputs, provenance and contract stitching
 
-- Existing \`NinjexResearch/OvernightEdgePortfolio\` per-contract research, sessions, bars, context, candidate/shadow and trade data; use exact \`(RunId, Instrument)\` identity. Do not mix research reruns or duplicate dates.
+- Existing `NinjexResearch/OvernightEdgePortfolio` per-contract research, sessions, bars, context, candidate/shadow and trade data; use exact `(RunId, Instrument)` identity. Do not mix research reruns or duplicate dates.
 - 13 ES contract windows spanning roughly Sep 2023–Dec 2026: explicit, checked-in roll calendar with **one chosen front-month instrument per ET trading date**. No backadjustment or synthetic continuous price for order/fill computation.
 - Historical Last ticks imported into NT/Databento, **where available**; a one-minute OHLC record is not a tick path. Run one-minute opportunity screening first and demand accurate tick sequence for finalists, especially simultaneous stop and target touches.
 - Produce an input audit for missing 1m/5m intervals, broken overnight sessions, timestamp alignment, duplicates, mismatched volumes, daylight-saving changes, truncated final rows, inconsistent RTH close and high-impact shortened sessions.
-- Use explicit market session clocks in **America/New_York** and **Europe/London**, converted via UTC with \`zoneinfo\`; never hard-code a permanent "London = 03:00 ET" because UK/US DST transitions differ.
-- Preserve the originals as immutable input; save a \`manifest.json\` recording filenames, hashes, parsing schema, roll schedule and the current Git commit.
+- Use explicit market session clocks in **America/New_York** and **Europe/London**, converted via UTC with `zoneinfo`; never hard-code a permanent "London = 03:00 ET" because UK/US DST transitions differ.
+- Preserve the originals as immutable input; save a `manifest.json` recording filenames, hashes, parsing schema, roll schedule and the current Git commit.
 
 **Pass gate:** date/contract coverage and missing-data report published; 1m to 5m OHLC cross-check on overlapping complete periods; incomplete sessions flagged and excluded from setup trials requiring that session, never silently filled.
 
@@ -56,7 +56,7 @@ Target about 750–800 trading days × 3 = ~2,250–2,400 images. Full coverage 
 
 ## Machine-readable causal features
 
-Rows keyed by \`TradingDate, Contract, Snapshot, AsOfUTC, DataQuality\`.
+Rows keyed by `TradingDate, Contract, Snapshot, AsOfUTC, DataQuality`.
 
 **Session structure:** Asia range ticks, London range ticks, range/ATR ratio, overnight opening gap, premarket percentile vs trailing 20 **previous** sessions, Europe direction/drift and net reversal, Asia range break/reclaim, distance of US open to prior RTH H/L/C and session H/L (ATR-normalised).
 
@@ -111,11 +111,11 @@ This is a demanding objective, not a promise that some strategy will meet it.
 - No losing full calendar year in historical scoring; no fold collapse hidden by a strong 2026. Positive expectancy after stress costs, with sufficient independent opportunities to estimate uncertainty (otherwise **inconclusive**, not profitable).
 - The actual stitched drawdown and trailing-drawdown account simulation must stay within limits **after fees**. An exact $2,000 peak-to-trough historical observation does not leave a buffer for execution errors; seek headroom.
 - Final candidate requires a pre-registered model freeze, ~60 trading sessions or longer of forward simulation and an independent execution audit before consideration for funded/live deployment. Any stage failure => not approved.
-- If nothing passes: publish \`NO ROBUST EDGE FOUND\`; do not invent a winner via parameter search. Avoid assuming manual trading will solve selection bias either.
+- If nothing passes: publish `NO ROBUST EDGE FOUND`; do not invent a winner via parameter search. Avoid assuming manual trading will solve selection bias either.
 
 ## Proposed repo structure (additive, offline)
 
-\`\`\`text
+```text
 docs/research/es-session-edge-discovery-v1.md   <- this RFC
 tools/es_session_discovery/
   __init__.py
@@ -138,33 +138,33 @@ tests/es_session_discovery/
   test_ohlc_ambiguity.py
   test_portfolio_risk.py
   test_walkforward_leakage.py
-\`\`\`
+```
 
 Only if the existing historical research files are insufficient:
 
-\`\`\`text
+```text
 src/Strategies/NinjexEsSessionResearchExporter/
   Core.cs                      # read-only, no Enter/Exit calls
   Parameters.cs
   Export.cs                    # completed bars and optional tick windows
-\`\`\`
+```
 
 Never add a screenshot callback inside the original live strategy. Chart generation and research screening run **offline** on Windows or any compatible Python environment. A later live strategy would be a **new** separately reviewed implementation, not the research exporter.
 
 ## Execution sequence / concrete deliverables
 
-1. **Data inventory and contract audit**: enumerate actual source file coverage per run and contract; decide whether existing files suffice for Asia and London. Deliver \`dataset_manifest.json\`, \`coverage.csv\`, \`integrity_report.html\` and exact roll calendar. Stop if data is materially incomplete.
-2. **Sessions + 3 snapshot generator**: implement DST-correct Asia/London/NY frozen times and causal overlays, generate a six-day sample (normal, DST crossover, holiday, trend, range, known bad session), run visual and timestamp tests. Then produce all ~2,250 images and \`session_features.parquet\`.
-3. **Trade candidate discovery**: generate all causal candidates from all days for the five fixed families, including rejected and no-trade cases. Produce \`opportunities.parquet\`, \`candidate_audit.csv\` and a **complete trial ledger**.
-4. **Pessimistic minute and tick validation**: shortlist without 2026-only optimisation, replay tick paths, compare simulated execution to known actual NT trades where matching opportunities exist; produce \`fill_audit.csv\`, \`stitched_equity.csv\`, \`stress_costs.csv\`.
-5. **Decision report**: all historical folds and full years, model/family, per-contract stability, gross/net/DD distributions and failure cases; outcome \`PROMISING, NEEDS FORWARD VALIDATION\` or \`NO ROBUST EDGE FOUND\`.
+1. **Data inventory and contract audit**: enumerate actual source file coverage per run and contract; decide whether existing files suffice for Asia and London. Deliver `dataset_manifest.json`, `coverage.csv`, `integrity_report.html` and exact roll calendar. Stop if data is materially incomplete.
+2. **Sessions + 3 snapshot generator**: implement DST-correct Asia/London/NY frozen times and causal overlays, generate a six-day sample (normal, DST crossover, holiday, trend, range, known bad session), run visual and timestamp tests. Then produce all ~2,250 images and `session_features.parquet`.
+3. **Trade candidate discovery**: generate all causal candidates from all days for the five fixed families, including rejected and no-trade cases. Produce `opportunities.parquet`, `candidate_audit.csv` and a **complete trial ledger**.
+4. **Pessimistic minute and tick validation**: shortlist without 2026-only optimisation, replay tick paths, compare simulated execution to known actual NT trades where matching opportunities exist; produce `fill_audit.csv`, `stitched_equity.csv`, `stress_costs.csv`.
+5. **Decision report**: all historical folds and full years, model/family, per-contract stability, gross/net/DD distributions and failure cases; outcome `PROMISING, NEEDS FORWARD VALIDATION` or `NO ROBUST EDGE FOUND`.
 6. **Only if qualifying**: freeze strategy settings and independently reproduce on NT8 Playback, then forward simulate. No new live account automation until that evidence exists.
 
 **Initial next implementation task:** step 1 + a minimal step-2 renderer using existing 5m overnight and 1m 03:00–16:05 ET exports. Report honestly whether Asia precision is 5m, not 1m; do not request or purchase replacement data. After a reproducible six-day render, scale programmatically rather than starting manual image review.
 
 ## Existing tooling to reuse
 
-- Draft PR #76, \`research/overnight-edge-trade-review\`: \`tools/render_overnight_edge_trades.py\`, prior chart rendering, source checksums, verified \`(RunId, Instrument)\` grouping and read-only chart reconstruction. **Do not merge draft trade-review PR or change live strategy as a hidden dependency**; extract safe, reusable Python routines for the new offline package.
+- Draft PR #76, `research/overnight-edge-trade-review`: `tools/render_overnight_edge_trades.py`, prior chart rendering, source checksums, verified `(RunId, Instrument)` grouping and read-only chart reconstruction. **Do not merge draft trade-review PR or change live strategy as a hidden dependency**; extract safe, reusable Python routines for the new offline package.
 - Existing Overnight Edge research-session exports for 1m/5m bars, levels and candidate telemetry.
 - Earlier Overnight Structure analysis utility can inform stitched-equity checks, but must not be treated as proof of executable fills.
 
