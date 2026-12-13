@@ -3,6 +3,13 @@ on:
   pull_request:
     paths:
       - 'tools/es_session_discovery.py'
+      - 'tools/es_behaviour.py'
+      - 'tools/es_baseline.py'
+      - 'tools/es_views.py'
+      - 'tools/es_build_views.py'
+      - 'tools/es_review.py'
+      - 'tools/es_rolls_v1.csv'
+      - 'tools/test_es_behaviour.py'
       - 'tools/test_es_session_discovery.py'
       - 'docs/research/es-session-discovery-prototype.md'
       - '.github/workflows/es-session-discovery.yml'
@@ -10,6 +17,13 @@ on:
     branches: ['master']
     paths:
       - 'tools/es_session_discovery.py'
+      - 'tools/es_behaviour.py'
+      - 'tools/es_baseline.py'
+      - 'tools/es_views.py'
+      - 'tools/es_build_views.py'
+      - 'tools/es_review.py'
+      - 'tools/es_rolls_v1.csv'
+      - 'tools/test_es_behaviour.py'
       - 'tools/test_es_session_discovery.py'
       - '.github/workflows/es-session-discovery.yml'
 jobs:
@@ -21,4 +35,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install matplotlib tzdata
-      - run: python -m unittest discover -s tools -p test_es_session_discovery.py -v
+      - run: python -m unittest discover -s tools -p 'test_es_*.py' -v
