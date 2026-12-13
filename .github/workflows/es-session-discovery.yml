@@ -10,6 +10,8 @@ on:
       - 'tools/es_structure.py'
       - 'tools/es_structure_trials.py'
       - 'tools/es_structure_diagnostics.py'
+      - 'tools/es_directional*.py'
+      - 'tools/test_es_directional.py'
       - 'tools/test_es_structure.py'
       - 'tools/test_es_context_trials.py'
       - 'tools/es_views.py'
@@ -31,6 +33,8 @@ on:
       - 'tools/es_structure.py'
       - 'tools/es_structure_trials.py'
       - 'tools/es_structure_diagnostics.py'
+      - 'tools/es_directional*.py'
+      - 'tools/test_es_directional.py'
       - 'tools/test_es_structure.py'
       - 'tools/test_es_context_trials.py'
       - 'tools/es_views.py'
@@ -48,5 +52,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install matplotlib numpy tzdata
+      - run: python -m pip install matplotlib numpy pandas scikit-learn threadpoolctl tzdata
       - run: python -m unittest discover -s tools -p 'test_es_*.py' -v

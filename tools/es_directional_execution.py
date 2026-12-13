@@ -42,6 +42,8 @@ def hurdle(w):
 
 
 def direction(r,policy):
+    if policy=="Ridge":
+        return int(r.RidgeSide)
     if policy=="Long":
         return 1
     if policy=="Momentum":
