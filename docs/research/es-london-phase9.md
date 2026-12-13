@@ -7,3 +7,5 @@ At 08:15 London fade the non-flat 15-minute move. Replicate Phase 8 costs, risk,
 Direct mechanism check compares stalls (absolute last five-minute move at most one quarter of opening range) with and without rising print rate (last five minutes above first ten per minute). Show same tests for NY as a secondary control. No tuning or combining strategies. Report cost sensitivity with same decisions, removal of best net trade, time-only outcome on same entries, and paired 5-date circular block bootstrap of the incremental daily net (10,000 draws, seed 9). Intervals conditional on fitted model. One quarter cannot establish annual profitability.
 
 Run python tools/es_london_phase9.py study archive.zip ES-tick-pilot.zip output using the Phase 8 study and original archive.
+
+Post hoc check prompted by the pilot. Apply the identical price stall to every Phase 8 paired London date and apply the ES 06-24 baseline unchanged to all subsequent contracts. Show combined and per-contract and calendar-year outcomes. No feature or threshold changes.
