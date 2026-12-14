@@ -163,6 +163,8 @@
         <Compile Include="src\Strategies\MicroPBV4\MicroPBV4.Risk.cs" />
         <Compile Include="src\Strategies\MicroPBV4\MicroPBV4.Summary.cs" />
         <Compile Include="src\Strategies\MicroPBV4\MicroPBV4.Trend.cs" />
+        <Compile Include="src\Strategies\NinjexEsAsiaHigh\Core.cs" />
+        <Compile Include="src\Strategies\NinjexEsAsiaHigh\AsiaHighEngine.cs" />
         <Compile Include="src\Strategies\NinjexEsMarketResearchCollector\Core.cs" />
         <Compile Include="src\Strategies\NinjexAiMarketPublisher\NinjexAiMarketPublisher.cs" />
         <Compile Include="src\Strategies\NinjexAiMarketPublisher\AiPublisherDiskSpool.cs" />
