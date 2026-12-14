@@ -1,0 +1,86 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ES • Overnight range review</title>
+<style>
+*{box-sizing:border-box}body{background:#101923;color:#edfafc;margin:3vw auto;max-width:1400px;padding:0 3vw;font:15px system-ui}
+header,nav,section{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}
+h1{font-size:clamp(20px,3vw,34px);letter-spacing:-.04em;margin:7px 0}small{color:#87c4ff;letter-spacing:2px;font-weight:700}
+select,button{font:inherit;padding:9px 12px;background:#1b2938;color:inherit;border:1px solid #374e63;border-radius:6px;cursor:pointer}
+button:hover,select:hover{border-color:#8aceff}button.on{background:#95ddcd;color:#09232d}
+nav{margin:18px 0}p,#count{color:#b2c5d5;line-height:1.55}canvas{width:100%;height:clamp(310px,46vh,640px);display:block;background:#0c141e;border-radius:9px}
+section{margin:16px 0}#stats{font-size:17px;line-height:1.6}#hover{min-height:22px;color:#a9bcd1;font:14px monospace;margin:10px 0}
+</style>
+<small>ES FUTURES &nbsp; / &nbsp; STRUCTURE STUDY 01</small>
+<header><h1>Overnight range review</h1><div id="count"></div></header>
+<nav><select id="contract" aria-label="Contract"><option value="">All expiries</option></select>
+<select id="filter" aria-label="Sequence"><option value="all">All sessions</option><option value="short">High first → closed below low by 15:00</option>
+<option value="long">Low first → closed above high by 15:00</option><option value="high">High first → no close below low</option>
+<option value="low">Low first → no close above high</option></select>
+<button id="prev">←</button><select id="day" aria-label="Date"></select><button id="next">→</button></nav>
+<section><button id="open">09:30 ET</button><button id="approach">First approach</button><button id="cross">Opposite break</button><button id="full">Full session</button><label><input id="zoom" type="checkbox"> US session only</label></section>
+<canvas id="chart" aria-label="ES 5 minute candlesticks"></canvas>
+<div id="hover"></div><div id="stats"></div>
+<p>Blue lines mark 18:00–09:30 ET extremes. Dashed grey marks halfway. Gold marks the end of the first 5-minute bar reaching the outer 5% of the range. Purple marks the first subsequent close beyond the opposite edge. Times shown are bar ends.</p>
+<p>For blind review select All sessions and start at 09:30. Sequence filters reveal future information. The one-hour result uses the next bar open and a $30 cost for one ES, without a stop. Use ← and → to change dates.</p>
+<script>
+const rows=/*DATA*/, el=id=>document.getElementById(id), cv=el('chart'),ctx=cv.getContext('2d')
+let group=[],idx=0,stage='open',pick=()=>{}
+const clock=t=>[Math.floor((t+1440)%1440/60),(t+1440)%60].map(n=>('0'+n).slice(-2)).join(':')
+for(let c of new Set(rows.map(r=>r[1])))el('contract').add(new Option(c,c))
+function refresh(){
+ const f=el('filter').value,c=el('contract').value
+ group=rows.filter(r=>(!c||r[1]===c)&&(f==='all'||(r[4]===(['short','high'].includes(f)?'High':'Low')&&
+ (['short','long'].includes(f)?r[7]>0&&r[7]<=900:!r[7]))))
+ el('day').replaceChildren(...group.map((r,i)=>new Option(r[0]+'  '+r[1],i)));go(0)
+}
+function go(i){idx=group.length?(i+group.length)%group.length:0;el('day').selectedIndex=idx;paint()}
+function paint(){
+ const W=cv.clientWidth,H=cv.clientHeight,s=devicePixelRatio||1
+ cv.width=W*s;cv.height=H*s;ctx.scale(s,s);ctx.font='12px system-ui';ctx.lineWidth=1
+ el('hover').textContent='';pick=()=>{}
+ for(let t of ['open','approach','cross','full'])el(t).className=stage===t?'on':''
+ el('count').textContent=(group.length?idx+1:0)+' / '+group.length+' sessions'
+ if(!group.length){el('stats').textContent='No sessions match these filters.';return}
+ const [date,c,h,l,side,state,a,k,b]=group[idx],stop=stage==='open'?570:stage==='approach'?a||960:stage==='cross'?k||960:960
+ const from=el('zoom').checked?186:0,to=(stop+360)/5,bars=b.slice(from,to)
+ const top=Math.max(h,...bars.map(q=>q[1]/4)),bottom=Math.min(l,...bars.map(q=>q[2]/4))
+ const dx=(W-98)/(264-from),x=i=>14+(i-from+.5)*dx,y=v=>22+(top-v)/(top-bottom)*(H-60)
+ function line(x1,y1,x2,y2,col){ctx.strokeStyle=col;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()}
+ function label(t,u,v,col){ctx.fillStyle=col;ctx.fillText(t,u,v)}
+ for(let i=from;i<264;i++){
+  let t=i*5-360
+  if((!from&&t%180===0)||(from&&t%60===0)||t===570){
+   let u=x(i)-dx/2
+   line(u,10,u,H-30,t===570?'#7498ad':'#1c3040')
+   if((W>800||t%180===0||t===570)&&!(t===540&&!from))label(clock(t),u-9,H-10,'#90aabe')
+  }
+ }
+ for(let v of [h,(h+l)/2,l]){
+  let col=v===h||v===l?'#609dfd':'#687a90'
+  if(v!==h&&v!==l)ctx.setLineDash([4,5])
+  line(10,y(v),W-77,y(v),col);ctx.setLineDash([]);label(v.toFixed(2),W-70,y(v)+4,col)
+ }
+ for(let [t,col] of [[a,'#ecbd53'],[k,'#c392ff']])if(t&&t<=stop){
+  let u=x((t+360)/5-1);line(u,8,u,H-29,col)
+ }
+ bars.forEach(([o,h,l,c],j)=>{
+   let u=x(j+from),col=c>=o?'#56d9b4':'#f97977'
+   line(u,y(h/4),u,y(l/4),col);ctx.fillStyle=col
+   ctx.fillRect(u-.35*dx,y(Math.max(o,c)/4),Math.max(1,.7*dx),Math.max(1,Math.abs(y(o/4)-y(c/4))))
+ })
+ let msg=date+' · '+c+' · '+(h-l).toFixed(2)+' points'
+ if(stage!=='open')msg+='  /  '+(a?side+' first · '+state+' at '+clock(a):'Neither zone reached')
+ if(['full','cross'].includes(stage))msg+='  /  '+(k?'Opposite break '+clock(k):'No opposite break')
+ if(stage==='full'&&k&&k<=900){
+  let i=(k+360)/5,gross=(b[i+11][3]-b[i][0])/4*(side==='High'?-50:50)
+  msg+='  /  '+(side==='High'?'Short':'Long')+' net '+(gross-30).toLocaleString('en-US',{style:'currency',currency:'USD'})
+ }
+ el('stats').textContent=msg
+ pick=u=>{let i=Math.floor((u-14)/dx)+from;el('hover').textContent=i>=from&&i<to?clock(i*5-355)+' ET   '+b[i].map((v,j)=>'OHLC'[j]+' '+(v/4).toFixed(2)).join('   '):''}
+}
+cv.onmousemove=e=>pick(e.offsetX)
+for(let t of ['open','approach','cross','full'])el(t).onclick=()=>{stage=t;paint()}
+el('zoom').onchange=paint;el('contract').onchange=el('filter').onchange=refresh
+el('day').onchange=()=>go(+el('day').value);el('prev').onclick=()=>go(idx-1);el('next').onclick=()=>go(idx+1)
+window.onkeydown=e=>{if(e.target.tagName==='SELECT')return;if(e.key==='ArrowLeft')go(idx-1);if(e.key==='ArrowRight')go(idx+1)}
+window.onresize=paint;refresh()
+</script></html>
