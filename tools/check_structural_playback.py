@@ -1,11 +1,26 @@
-"""Read-only reconciliation of a single 3A Playback101 run. Python 3.10+, standard library."""
+"""Inspect Playback101 logs or reconcile a 3A/3B run. Python 3.10+, standard library."""
 import argparse
 import csv
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-DAYS={'2025-04-01','2025-04-02'}
+# Reference identities only. These are never used by the strategy to place orders.
+PILOT=(('2025-04-01',655,'Asia high'),('2025-04-02',632,'Prior close'))
+FULL=(('2025-03-19',575,'Asia high'),('2025-03-20',640,'Asia high'),
+      ('2025-03-20',759,'Prior close'),('2025-03-27',640,'Asia high'),
+      ('2025-03-31',690,'Asia high'),*PILOT,('2025-04-07',600,'Asia high'),
+      ('2025-04-09',575,'Asia high'),('2025-04-11',705,'Prior close'),
+      ('2025-04-11',770,'Asia high'))
+SCHEDULE={'3A':PILOT,'3B':FULL}
+
+
+def dates(phase):
+    signals=SCHEDULE[phase]
+    start=datetime.fromisoformat(signals[0][0])
+    end=datetime.fromisoformat(signals[-1][0])
+    return [d.date().isoformat() for i in range((end-start).days+1)
+            if (d:=start+timedelta(days=i)).weekday()<5]
 
 
 def read(folder,table):
@@ -21,14 +36,51 @@ def minute(r):
     return datetime.fromisoformat(r['Date'])+timedelta(minutes=int(r['Minute']))
 
 
-def pilot(folder,table):
-    return [x for x in read(folder,table) if x['Date'] in DAYS]
+def phase_of(actions):
+    markers=[r['Detail'] for r in actions if r['Action']=='Window']
+    if not markers:
+        return '3A'  # legacy two-day exports
+    if len(markers)!=1 or markers[0] not in SCHEDULE or actions[0]['Action']!='Window':
+        raise ValueError('Invalid playback window marker in actions.csv.')
+    return markers[0]
 
 
-def compare(reference,run):
+def inspect_run(folder):
+    """Print a progress snapshot. This is not a comparison against the independent reference."""
+    if not (folder/'actions.csv').exists():
+        folders=[p for p in folder.glob('3[AB]/ES_06-25/*') if p.is_dir()]
+        if not folders:
+            raise ValueError('No runs found. Check Enabled, the NinjaScript Output path and Control Center Log.')
+        folder=max(folders,key=lambda p:p.name)  # run names start with a UTC timestamp
+    print('Run |',folder)
+    actions=read(folder,'actions')
+    if not actions:
+        raise ValueError('No actions yet. Check the Playback connection and Enabled.')
+    phase=phase_of(actions)
+    days=dates(phase)
+    sessions=read(folder,'sessions')
+    count=sum(s['Date'] in days and s['Status']=='Complete' for s in sessions)
+    print(f'{phase} | {days[0]} to {days[-1]} ET | {count}/{len(days)} complete sessions')
+    print('State |',' | '.join(r['Action']+' '+r['Detail'] for r in actions
+          if r['Action'] in ('Armed','Disabled','Gate','Fault','Incomplete','Finished')) or 'Waiting for Realtime')
+    print('Window signals',sum(e['Date'] in days and e['Event']=='Signal' for e in read(folder,'events')),
+          '| fills',len(read(folder,'fills')),'| simulated trades',len(read(folder,'native')))
+    if phase=='3A':
+        print('3A only. Changing the Playback dates does not enable Phase 3B.')
+    return phase
+
+
+def compare(reference,run,phase=None):
     if reference.samefile(run) or any((reference/(name+'.csv')).samefile(run/(name+'.csv'))
                                       for name in ('sessions','trades','events')):
         raise ValueError('Use a separate order-free reference run for the comparison.')
+    actions=read(run,'actions')
+    recorded=phase_of(actions)
+    if phase is not None and phase!=recorded:
+        raise ValueError(f'Requested {phase}, but the export is {recorded}. Check the Phase 3B setting.')
+    days=dates(recorded)
+    schedule=SCHEDULE[recorded]
+    count=len(schedule)
     problems=[];review=[];results=[]
     def expect(condition,message):
         if not condition:problems.append(message)
@@ -36,39 +88,42 @@ def compare(reference,run):
         nums=('Minute','Entry','ExitMinute','Exit','Net','High','Low','Within','AsiaEnd','AsiaHigh',
               'PriorClose','Overnight','Premarket','Count','Value')
         return {k:float(v) if k in nums else v for k,v in row.items()}
+    def selected(folder,table):
+        return [r for r in read(folder,table) if r['Date'] in days]
+    ref={}
     for table in ('sessions','events','trades'):
-        wanted=[canonical(x) for x in pilot(reference,table)]
-        got=[canonical(x) for x in pilot(run,table)]
+        ref[table]=selected(reference,table)
+        wanted=[canonical(x) for x in ref[table]]
+        got=[canonical(x) for x in selected(run,table)]
         expect(all(x['Contract']=='ES 06-25' for x in wanted),table+' incorrect reference contract')
         expect(len(got)==len(wanted),f'{table} count {len(got)} expected {len(wanted)}')
         for j,(a,b) in enumerate(zip(wanted,got),1):
             if a!=b:problems.append(f'{table} row {j} expected {a} got {b}')
-    actions=read(run,'actions'); orders=read(run,'orders'); fills=read(run,'fills'); native=read(run,'native')
-    expected=pilot(reference,'trades')
-    events=pilot(reference,'events')
-    sessions=pilot(reference,'sessions')
-    expect([(s['Date'],s['Status']) for s in sessions]==[(day,'Complete') for day in sorted(DAYS)],
-           'need two complete reference sessions')
-    expect([(x['Date'],x['Setup']) for x in expected]==
-           [('2025-04-01','Asia high'),('2025-04-02','Prior close')],'incorrect pilot trades')
-    expect([(x['Date'],x['Setup']) for x in events if x['Event']=='Overlap']==
-           [('2025-04-02','Asia high')],'missing or unexpected reference overlap')
+    orders=read(run,'orders'); fills=read(run,'fills'); native=read(run,'native')
+    expected=ref['trades'];events=ref['events'];sessions=ref['sessions']
+    expect([(s['Date'],s['Status']) for s in sessions]==[(day,'Complete') for day in days],
+           f'need {len(days)} complete {recorded} reference sessions')
+    expect([(x['Date'],int(x['Minute']),x['Setup']) for x in expected]==list(schedule),
+           f'incorrect {recorded} reference trades')
+    expect([(x['Date'],int(x['Minute']),x['Setup']) for x in events if x['Event']=='Overlap']==
+           [('2025-04-02',690,'Asia high')],'missing or unexpected reference overlap')
     expect([(minute(x),x['Setup']) for x in events if x['Event']=='Signal']==
            [(minute(x),x['Setup']) for x in expected],'incorrect reference signals')
     expect(all((float(x['Exit'])-float(x['Entry']))*50-30==float(x['Net']) for x in expected),
            'incorrect reference arithmetic')
     expect([x['Action'] for x in actions if x['Action'] in ('Armed','Fault','Disabled','Finished','Incomplete')]==
            ['Armed','Finished'],'need one armed, completed run with no faults')
-    if actions:
-        expect(actions[0]['Detail']=='Playback101' and actions[-1]['Action']=='Finished' and
-               int(float(actions[-1]['Value']))==2,'wrong account, incomplete run or trade count')
+    gates=[a for a in actions if a['Action']!='Window']
+    expect(gates and gates[0]['Action']=='Armed' and gates[0]['Detail']=='Playback101' and
+           gates[-1]['Action']=='Finished' and float(gates[-1]['Value'])==count,
+           f'need Playback101 and a completed {count}-trade {recorded} run')
     wanted_keys=[minute(x).strftime('%Y%m%d_%H%M') for x in expected]
-    expect([x['Key'] for x in native]==wanted_keys,'native trade keys differ from the two accepted signals')
+    expect([x['Key'] for x in native]==wanted_keys,'native trade keys differ from the accepted signals')
     expect([x['Key'] for x in actions if x['Action']=='Buy']==wanted_keys,'entry requests differ')
     expect([(stamp(x['TimeET']),x['Detail']) for x in actions if x['Action']=='Queued']==
            [(minute(row),row['Setup']) for row in expected],'wrong signal queue')
-    expect(len(fills)==4,'need four executions')
-    expect([x['Side'] for x in fills]==['Buy','Sell','Buy','Sell'],'unexpected fill sequence')
+    expect(len(fills)==2*count,f'need {2*count} executions')
+    expect([x['Side'] for x in fills]==['Buy','Sell']*count,'unexpected fill sequence')
     expect(all(int(x['Qty'])==1 and float(x['Price'])>0 for x in fills),'invalid fill price or size')
     expect(all(r['Error']=='NoError' and r['State'] not in ('Rejected','Unknown','PartFilled') and
                int(r['Qty'])==1 for r in orders),'order error, unknown state, partial fill or incorrect size')
@@ -122,7 +177,10 @@ def compare(reference,run):
                 expect(end_states and end_states[0]==stop,k+' sell submitted before stop was cancelled')
         elif final==stop:
             problems.append(k+' no stop placement')
-        v_levels=[(minute(r),float(r['Value'])) for r in events if r['Date']==v['Date'] and r['Event']=='Protect']
+        # Two signals share a date on 20 March and 11 April. A date alone is not a trade key.
+        v_levels=[(minute(r),float(r['Value'])) for r in events
+                  if r['Event']=='Protect' and r['Setup']==v['Setup'] and
+                  start<minute(r)<start+timedelta(minutes=60)]
         levels=[(stamp(r['TimeET']).replace(second=0,microsecond=0),float(r['Value'])) for r in requests]
         if v_levels!=levels:review.append(k+' stop times or prices changed')
         reason='Time' if v['Reason']=='60m' else v['Reason']
@@ -142,11 +200,20 @@ def compare(reference,run):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('run',type=Path)
-    p.add_argument('--reference',type=Path,required=True,help='separate v1 run folder with the three reference CSVs')
+    mode=p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--reference',type=Path,help='separate v1 run folder with the three reference CSVs')
+    mode.add_argument('--inspect',action='store_true',help='show progress for a run or the latest run under NinjexEsStructuralPlayback')
+    p.add_argument('--phase',choices=SCHEDULE,help='require this phase instead of detecting it')
     args=p.parse_args()
     try:
-        errors,notes,rows,total=compare(args.reference,args.run)
-        reference_net=sum(float(x['Net']) for x in pilot(args.reference,'trades'))
+        if args.inspect:
+            found=inspect_run(args.run)
+            if args.phase and args.phase!=found:sys.exit('WRONG WINDOW | expected '+args.phase)
+            sys.exit(0)
+        phase=args.phase or phase_of(read(args.run,'actions'))
+        errors,notes,rows,total=compare(args.reference,args.run,phase)
+        days=dates(phase)
+        reference_net=sum(float(x['Net']) for x in read(args.reference,'trades') if x['Date'] in days)
     except (OSError,ValueError,TypeError,KeyError,csv.Error) as exc:sys.exit('INCOMPLETE | '+str(exc))
     for line in rows:print(line)
     for line in errors:print('CHECK | '+str(line))

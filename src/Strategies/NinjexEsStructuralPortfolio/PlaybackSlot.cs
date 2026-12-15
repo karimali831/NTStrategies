@@ -2,6 +2,35 @@ using System;
 
 namespace NinjaTrader.NinjaScript.Strategies
 {
+    // The wider replay requires a separate opt-in. Never infer eligibility from the
+    // chart range, folder name or current date. Counts are for end-of-run reporting only.
+    internal sealed class StructuralPlaybackWindow
+    {
+        internal readonly string Id;
+        internal readonly DateTime First, Last;
+        internal readonly int Sessions, Trades;
+
+        internal StructuralPlaybackWindow(bool phase3B)
+        {
+            Id = phase3B ? "3B" : "3A";
+            First = phase3B ? new DateTime(2025,3,19) : new DateTime(2025,4,1);
+            Last = phase3B ? new DateTime(2025,4,11) : new DateTime(2025,4,2);
+            Sessions = phase3B ? 18 : 2;
+            Trades = phase3B ? 11 : 2;
+        }
+
+        internal bool Includes(DateTime time)
+        {
+            return time.Date >= First && time.Date <= Last &&
+                time.DayOfWeek != DayOfWeek.Saturday && time.DayOfWeek != DayOfWeek.Sunday;
+        }
+
+        internal bool HasCoverage(int sessions, int fillsClosed)
+        {
+            return sessions == Sessions && fillsClosed == Trades;
+        }
+    }
+
     // One indivisible simulated ES. The reference engine owns signal timing and overlap.
     // This object never receives a virtual entry, exit, high-water mark or stop instruction.
     internal sealed class PlaybackSlot

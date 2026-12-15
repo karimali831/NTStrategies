@@ -15,6 +15,29 @@ internal static class CheckPlayback
         catch (InvalidOperationException) { return; }
         throw new InvalidDataException("Should reject "+label);
     }
+    private static void Windows()
+    {
+        var pilot = new StructuralPlaybackWindow(false);
+        var full = new StructuralPlaybackWindow(true);
+        Need(pilot.Id=="3A" && full.Id=="3B","window names");
+        int a=0,b=0;
+        for (DateTime t=new DateTime(2025,3,18); t<=new DateTime(2025,4,14); t=t.AddDays(1))
+        {
+            bool inPilot = t.Month==4 && (t.Day==1 || t.Day==2);
+            bool inFull = t>=new DateTime(2025,3,19) && t<=new DateTime(2025,4,11)
+                && t.DayOfWeek!=DayOfWeek.Saturday && t.DayOfWeek!=DayOfWeek.Sunday;
+            DateTime last = t.AddDays(1).AddTicks(-1);
+            Need(pilot.Includes(t)==inPilot && pilot.Includes(last)==inPilot,"pilot dates");
+            Need(full.Includes(t)==inFull && full.Includes(last)==inFull,"full dates");
+            if (pilot.Includes(t)) a++;
+            if (full.Includes(t)) b++;
+        }
+        Need(a==2 && b==18 && pilot.HasCoverage(a,2) && full.HasCoverage(b,11),"coverage");
+        Need(!full.HasCoverage(a,2) && !full.HasCoverage(b,0) && !full.HasCoverage(b-1,11)
+            && !full.HasCoverage(b,12) && !pilot.HasCoverage(a,0),"missing or extra trades");
+        Console.WriteLine("PASS  3A and 3B boundaries, warm-up, weekends and incomplete runs");
+    }
+
     private static void Cases()
     {
         DateTime t = new DateTime(2025,4,1,10,55,0);
@@ -96,13 +119,13 @@ internal static class CheckPlayback
 
     // A fully synthetic ET session. The first simulated trade stops out early.
     // A prior-close reclaim is still blocked by the original one-hour reservation.
-    private static void Reference()
+    private static void Reference(DateTime day, int cutoff)
     {
-        DateTime day = new DateTime(2025,4,1);
+        string date = day.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
         int signals=0, overlaps=0, stops=0, trades=0, complete=0;
         var engine = new StructuralReplay("ES 06-25",(table,line) => {
             string[] f = line.Split(',');
-            if (f[0]!="2025-04-01") return;
+            if (f[0]!=date) return;
             if (table=="events")
             {
                 if (f[3]=="Signal" && f[2]=="575" && f[4]=="Asia high") signals++;
@@ -114,27 +137,37 @@ internal static class CheckPlayback
                 Need(f[5]=="577" && f[6]=="5010" && f[7]=="Stop" && f[8]=="470","reference prices");
                 trades++;
             }
-            if (table=="sessions" && f[2]=="Complete" && f[9]=="1") complete++;
+            if (table=="sessions" && f[2]=="Complete" && int.Parse(f[3])==cutoff && f[9]=="1") complete++;
         },null);
         engine.Bar(false,day.AddMinutes(-481),5000,5001,4999,5000);
-        for (int i=-355;i<=180;i+=5)
+        for (int i=-355;i<=cutoff;i+=5)
             engine.Bar(true,day.AddMinutes(i),5000,i==-350 ? 5010 : 5001,4999,5000);
-        for (int i=181;i<=960;i++)
+        for (int i=cutoff+1;i<=960;i++)
         {
             double h=i==575 ? 5010.25 : i==576 ? 5020.25 : i==577 ? 5017 : 5001;
-            double l=i==210 ? 4940 : i==577 ? 5009 : 4999;
+            double l=i==cutoff+30 ? 4940 : i==577 ? 5009 : 4999;
             double o=i==577 ? 5015 : 5000;
             double c=i==577 ? 5010 : i==580 ? 5001 : 5000;
             engine.Bar(false,day.AddMinutes(i),o,h,l,c);
         }
         engine.Finish();
         Need(signals==1 && overlaps==1 && stops==1 && trades==1 && complete==1,"reference lifecycle");
-        Console.WriteLine("PASS  Synthetic reference signal, stop and overlapping setup");
+        Console.WriteLine("PASS  "+date+" synthetic reference, London cutoff, stop and overlap");
     }
 
     public static int Main()
     {
-        try { Cases(); TimeExit(); Reference(); return 0; }
+        try
+        {
+            Windows();
+            PlaybackHarness.Run();
+            Cases();
+            TimeExit();
+            Reference(new DateTime(2025,3,19),240);
+            Reference(new DateTime(2025,4,1),180);
+            Reference(new DateTime(2025,4,11),180);
+            return 0;
+        }
         catch(Exception ex) { Console.Error.WriteLine("FAILED  "+ex.Message); return 1; }
     }
 }

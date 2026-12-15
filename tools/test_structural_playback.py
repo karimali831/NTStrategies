@@ -1,9 +1,12 @@
-"""Synthetic 3A log checks. No execution adapter is invoked."""
+"""Synthetic 3A and 3B log checks. No execution adapter is invoked."""
+import contextlib
 import csv
+from datetime import datetime,timedelta
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from check_structural_playback import compare,read
+from check_structural_playback import compare,read,inspect_run
 
 
 def save(path,name,header,rows):
@@ -20,18 +23,36 @@ class PlaybackAudit(unittest.TestCase):
         self.ref.mkdir();self.path.mkdir()
         self.fixture()
 
-    def fixture(self):
+    def fixture(self,full=False):
         d1='2025-04-01';d2='2025-04-02'
         k1='20250401_1055';k2='20250402_1032'
         buys=[(d1,k1,'Asia high',655,5000.,5010.,'Stop',470.),
               (d2,k2,'Prior close',632,5100.,5115.,'Time',720.)]
         trades=[];events=[];actions=[['','Armed','',0,'Playback101']];orders=[];fills=[];native=[]
+        sessions=[[d1,'Complete'],[d2,'Complete']]
+        if full:
+            actions.insert(0,['','Window','',0,'3B'])
+            # Synthetic prices. Include both same-day pairs and distinct stop instructions.
+            sessions=[[d.strftime('%Y-%m-%d'),'Complete'] for i in range(24)
+                      if (d:=datetime(2025,3,19)+timedelta(days=i)).weekday()<5]
+            clock=['0319_0935','0320_1040','0320_1239','0327_1040','0331_1130',
+                   '0401_1055','0402_1032','0407_1000','0409_0935','0411_1145','0411_1250']
+            buys=[]
+            for i,hm in enumerate(clock):
+                key='2025'+hm
+                t=datetime.strptime(key,'%Y%m%d_%H%M')
+                entry=5000+i*20
+                buys.append((t.date().isoformat(),key,'Prior close' if i in (2,6,9) else 'Asia high',
+                             t.hour*60+t.minute,entry,entry+10,'Stop',470.))
         for d,k,setup,t,entry,exit_,reason,net in buys:
             start=d+f' {t//60:02}:{t%60:02}:00.0000000'
-            arm=d+' 11:00:00.1500000'
-            end=d+(' 11:31:55.0000000' if reason=='Stop' else ' 11:32:00.0000000')
-            trades.append([d,t,setup,entry,692,exit_,'Stop' if reason=='Stop' else '60m',net])
-            events.extend([[d,t,'Signal',setup,entry],[d,660,'Protect',setup,entry+10]])
+            arm_min=t+5 if full else 660
+            exit_min=t+10 if full else 692
+            day=datetime.fromisoformat(d)
+            arm=(day+timedelta(minutes=arm_min,milliseconds=150)).isoformat(' ')
+            end=(day+timedelta(minutes=exit_min,seconds=-5 if reason=='Stop' else 0)).isoformat(' ')
+            trades.append([d,t,setup,entry,exit_min,exit_,'Stop' if reason=='Stop' else '60m',net])
+            events.extend([[d,t,'Signal',setup,entry],[d,arm_min,'Protect',setup,entry+10]])
             if d==d2:events.append([d,690,'Overlap','Asia high',entry+25])
             actions.extend([[start,'Queued','',entry,setup],[start,'Buy',k,entry,setup],
                             [arm,'Place',k,entry+10,'']])
@@ -44,11 +65,11 @@ class PlaybackAudit(unittest.TestCase):
             orders.append([name,'Filled',1,1,entry+10,'NoError'])
             fills.extend([[start,'NX3B_'+k,'Buy',1,entry],[end,name,'Sell',1,exit_]])
             native.append([k,setup,start,start,entry,end,exit_,reason,net+30,net,50])
-        actions.append(['','Finished','',2,''])
+        actions.append(['','Finished','',len(buys),''])
         def reference(path,table,header,rows):
             save(path,table,'Date Contract '+header,[[r[0],'ES 06-25',*r[1:]] for r in rows])
         for path in [self.ref,self.path]:
-            reference(path,'sessions','Status',[[d1,'Complete'],[d2,'Complete']])
+            reference(path,'sessions','Status',sessions)
             reference(path,'events','Minute Event Setup Value',events)
             reference(path,'trades','Minute Setup Entry ExitMinute Exit Reason Net',trades)
         save(self.path,'actions','TimeET Action Key Value Detail',actions)
@@ -85,6 +106,48 @@ class PlaybackAudit(unittest.TestCase):
     def test_separate_runs(self):
         with self.assertRaises(ValueError):
             compare(self.path,self.path)
+
+    def test_full_window(self):
+        self.fixture(True)
+        self.assertEqual(len(read(self.path,'sessions')),18)
+        self.assertEqual(len(read(self.path,'fills')),22)
+        errors,review,rows,total=self.audit()
+        self.assertEqual((errors,review,len(rows),total),([],[],11,5170.))
+        self.assertTrue(rows[0].startswith('20250319_0935'))
+        self.assertTrue(rows[-1].startswith('20250411_1250'))
+
+    def test_wrong_phase(self):
+        with self.assertRaisesRegex(ValueError,'export is 3A'):
+            compare(self.ref,self.path,'3B')
+        self.fixture(True)
+        with self.assertRaisesRegex(ValueError,'export is 3B'):
+            compare(self.ref,self.path,'3A')
+
+    def test_full_rejects_incomplete_runs(self):
+        for table,n,change in [('actions',1,{'Action':'Disabled'}),('actions',-1,{'Action':'Incomplete'}),
+                               ('actions',-1,{'Value':2}),('native',-1,{}),('fills',0,{}),
+                               ('sessions',0,{'Status':'NoPrior'}),('sessions',-1,{}),
+                               ('orders',0,{'State':'Rejected'})]:
+            with self.subTest(table=table,n=n):
+                self.fixture(True)
+                self.alter(table,n,**change)
+                self.assertTrue(self.audit()[0])
+
+    def test_inspect_latest_and_shadow(self):
+        root=self.path.parent/'NinjexEsStructuralPlayback'
+        with self.assertRaisesRegex(ValueError,'No runs found'):
+            inspect_run(root)
+        (root/'3A'/'ES_06-25'/'20251201_090000_pilot').mkdir(parents=True)
+        self.fixture(True)
+        self.alter('actions',1,Action='Disabled',Detail='Check opt-in')
+        latest=root/'3B'/'ES_06-25'/'20251201_100000_full'
+        latest.parent.mkdir(parents=True)
+        self.path.rename(latest)
+        output=io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(inspect_run(root),'3B')
+        self.assertIn('18/18 complete sessions',output.getvalue())
+        self.assertIn('Disabled',output.getvalue())
 
     def test_bad_reference(self):
         for name,n,vals in [('sessions',0,{'Status':'Partial'}),('events',-1,{}),

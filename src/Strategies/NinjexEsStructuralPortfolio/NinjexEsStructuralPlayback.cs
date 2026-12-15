@@ -8,29 +8,28 @@ using NinjaTrader.Data;
 
 namespace NinjaTrader.NinjaScript.Strategies
 {
-    // Phase 3A, an isolated Playback101 adapter for the already-frozen 1.0.0 engine.
+    // Phases 3A and 3B share the same isolated Playback101 adapter and frozen 1.0.0 engine.
     public class NinjexEsStructuralPlayback : Strategy
     {
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private const string Symbol = "ES 06-25";
         private readonly Dictionary<string,StreamWriter> files = new Dictionary<string,StreamWriter>();
         private StructuralReplay reference;
+        private StructuralPlaybackWindow window;
         private PlaybackSlot slot;
         private Order workingStop;
         private DateTime queuedAt, asiaDate, priorDate, tickTime;
         private string queuedSetup, fault;
         private bool armed, stopping;
-        private int completed;
+        private int completed, completeSessions;
 
         [NinjaScriptProperty]
         [Display(Name="Enable Playback101 orders", GroupName="Playback test", Order=1)]
         public bool EnablePlaybackOrders { get; set; }
 
-        private static bool InTest(DateTime t)
-        {
-            // Restrict orders to the validation window. No exclusions within that window.
-            return t.Date >= new DateTime(2025,4,1) && t.Date <= new DateTime(2025,4,2);
-        }
+        [NinjaScriptProperty]
+        [Display(Name="Phase 3B (19 Mar - 11 Apr 2025)", GroupName="Playback test", Order=2)]
+        public bool UsePhase3B { get; set; }
 
         private bool IsPlayback()
         {
@@ -50,9 +49,10 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (State == State.SetDefaults)
             {
                 Name = "NinjexEsStructuralPlayback";
-                Description = "3A | ES 06-25 Playback101 only. No initial stop. No live or historical orders.";
+                Description = "3A or 3B | ES 06-25 Playback101 only. No initial stop. No live or historical orders.";
                 Calculate = Calculate.OnBarClose;
                 EnablePlaybackOrders = false;
+                UsePhase3B = false;
                 SetOrderQuantity = SetOrderQuantity.Strategy;
                 EntriesPerDirection = 1;
                 EntryHandling = EntryHandling.AllEntries;
@@ -74,21 +74,22 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             else if (State == State.DataLoaded)
             {
-                if (Instrument.FullName != Symbol || TickSize != .25 || Instrument.MasterInstrument.PointValue != 50 ||
-                    Calculate != Calculate.OnBarClose || BarsPeriod.BarsPeriodType != BarsPeriodType.Minute ||
-                    BarsPeriod.Value != 5 || BarsPeriod.MarketDataType != MarketDataType.Last)
-                    throw new InvalidOperationException("Use ES 06-25, 5 Minute Last, On bar close.");
-                string zone = NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo.Id;
-                if (zone != "Eastern Standard Time" && zone != "America/New_York" && zone != "US/Eastern")
-                    throw new InvalidOperationException("Use US Eastern platform time.");
-                foreach (var series in BarsArray)
-                    if (series.TradingHours.Name != "CME US Index Futures ETH")
-                        throw new InvalidOperationException("Use CME US Index Futures ETH.");
-                string path = Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData",Name,"3A","ES_06-25",
-                    DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",Inv)+"_"+Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(path);
+                window = new StructuralPlaybackWindow(UsePhase3B);
                 try
                 {
+                    if (Instrument.FullName != Symbol || TickSize != .25 || Instrument.MasterInstrument.PointValue != 50 ||
+                        Calculate != Calculate.OnBarClose || BarsPeriod.BarsPeriodType != BarsPeriodType.Minute ||
+                        BarsPeriod.Value != 5 || BarsPeriod.MarketDataType != MarketDataType.Last)
+                        throw new InvalidOperationException("Use ES 06-25, 5 Minute Last, On bar close.");
+                    string zone = NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo.Id;
+                    if (zone != "Eastern Standard Time" && zone != "America/New_York" && zone != "US/Eastern")
+                        throw new InvalidOperationException("Use US Eastern platform time.");
+                    foreach (var series in BarsArray)
+                        if (series.TradingHours.Name != "CME US Index Futures ETH")
+                            throw new InvalidOperationException("Use CME US Index Futures ETH.");
+                    string path = Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData",Name,window.Id,"ES_06-25",
+                        DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",Inv)+"_"+Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(path);
                     Open(path,"sessions",StructuralReplay.Days);
                     Open(path,"events",StructuralReplay.Events);
                     Open(path,"trades",StructuralReplay.Trades);
@@ -97,9 +98,16 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Open(path,"fills","TimeET,Name,ExecutionId,OrderId,Side,Qty,Price");
                     Open(path,"native","Key,Setup,SignalET,EntryET,Entry,ExitET,Exit,Reason,Gross,Net30,High,Low,Within,Marks");
                     reference = new StructuralReplay(Symbol,ReferenceLine,null);
-                    Print(Name+" | 3A | "+path);
+                    ActionLog(DateTime.MinValue,"Window",0,window.Id);
+                    Print(Name+" | "+window.Id+" | "+window.First.ToString("yyyy-MM-dd",Inv)+" to "+
+                        window.Last.ToString("yyyy-MM-dd",Inv)+" ET | "+path);
                 }
-                catch { DisposeLogs(); throw; }
+                catch (Exception ex)
+                {
+                    Print(Name+" | "+window.Id+" | NOT STARTED | "+ex.Message);
+                    DisposeLogs();
+                    throw;
+                }
             }
             else if (State == State.Realtime && reference != null)
             {
@@ -110,16 +118,26 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (!armed && EnablePlaybackOrders && Account != null && Account.Name == "Playback101" &&
                     Account.Connection != null && Account.Connection.Options != null)
                     ActionLog(DateTime.MinValue,"Gate",0,Account.Connection.Options.Name+" "+Account.Connection.Status);
-                Print(Name+(armed ? " | Armed only on Playback101. No initial stop." : " | Shadow only. Orders disabled."));
+                Print(Name+" | "+window.Id+(armed ? " | Armed only on Playback101. No initial stop." :
+                    " | Shadow only. Check Enable Playback101 orders, account and Playback connection."));
             }
             else if (State == State.Terminated && files.Count != 0)
             {
+                bool wasArmed = armed;
                 armed = false;
                 try
                 {
                     if (reference != null) reference.Finish();
-                    ActionLog(tickTime,slot == null && queuedSetup == null && fault == null ? "Finished" : "Incomplete",
-                        completed,fault ?? (slot == null ? (queuedSetup ?? "") : slot.State.ToString()));
+                    bool ok = wasArmed && slot == null && queuedSetup == null && fault == null &&
+                        window.HasCoverage(completeSessions,completed);
+                    string status = ok ? "Finished" : "Incomplete";
+                    string summary = completeSessions+"/"+window.Sessions+" complete sessions | "+
+                        completed+"/"+window.Trades+" simulated trades";
+                    if (!wasArmed) summary += " | Orders were not armed";
+                    if (fault != null || slot != null || queuedSetup != null)
+                        summary += " | "+(fault ?? (slot == null ? queuedSetup : slot.State.ToString()));
+                    ActionLog(tickTime,status,completed,summary);
+                    Print(Name+" | "+window.Id+" | "+status+" | "+summary);
                 }
                 finally { reference = null; DisposeLogs(); }
             }
@@ -156,16 +174,22 @@ namespace NinjaTrader.NinjaScript.Strategies
         private void ReferenceLine(string table,string line)
         {
             files[table].WriteLine(line);
-            if (table != "events") return;
+            if (table != "events" && table != "sessions") return;
             string[] f = line.Split(',');
             DateTime day = DateTime.ParseExact(f[0],"yyyy-MM-dd",Inv);
+            if (table == "sessions")
+            {
+                if (window.Includes(day) && f[2] == "Complete") completeSessions++;
+                return;
+            }
             if (f[3] == "AsiaHigh") asiaDate = day;
             if (f[3] == "PriorClose") priorDate = day;
-            if (!armed || State != State.Realtime || !InTest(day)) return;
+            if (!armed || State != State.Realtime || !window.Includes(day)) return;
             if (f[3] == "Gap") throw new InvalidDataException("Gap in session "+f[0]);
             if (f[3] != "Signal") return;
             if (asiaDate != day || priorDate != day || queuedSetup != null)
-                throw new InvalidDataException("Missing warmup or duplicate signal.");
+                throw new InvalidDataException("Missing warmup or duplicate signal on "+f[0]+
+                    ". Load the previous US session and the full overnight session.");
             queuedAt = day.AddMinutes(int.Parse(f[2],Inv));
             queuedSetup = f[4];
             ActionLog(queuedAt,"Queued",double.Parse(f[5],Inv),queuedSetup);
@@ -233,7 +257,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         Dispatch(active,active.Next(e.Time,0),e.Time);
                 }
                 if (slot != null || fault != null || queuedSetup == null || e.Time < queuedAt) return;
-                if (!InTest(e.Time) || e.Time >= queuedAt.AddMinutes(1) || !FlatAndClear())
+                if (!window.Includes(e.Time) || e.Time >= queuedAt.AddMinutes(1) || !FlatAndClear())
                     throw new InvalidOperationException("Stale signal, non-flat account or working order.");
                 slot = new PlaybackSlot(queuedAt,queuedSetup);
                 queuedSetup = null;
@@ -322,6 +346,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (side == OrderAction.Buy && name == "NX3B_"+s.Key)
                 {
                     s.Buy(time,price);
+                    if (completed == 0) Print(Name+" | "+window.Id+" | First Playback101 fill | "+s.Key);
                     return;
                 }
                 bool stopped = name == "NX3S_"+s.Key;
