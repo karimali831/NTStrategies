@@ -1,0 +1,341 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
+using System.Globalization;
+using System.IO;
+using NinjaTrader.Cbi;
+using NinjaTrader.Data;
+
+namespace NinjaTrader.NinjaScript.Strategies
+{
+    // Phase 3A, an isolated Playback101 adapter for the already-frozen 1.0.0 engine.
+    public class NinjexEsStructuralPlayback : Strategy
+    {
+        private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        private const string Symbol = "ES 06-25";
+        private readonly Dictionary<string,StreamWriter> files = new Dictionary<string,StreamWriter>();
+        private StructuralReplay reference;
+        private PlaybackSlot slot;
+        private Order workingStop;
+        private DateTime queuedAt, asiaDate, priorDate, tickTime;
+        private string queuedSetup, fault;
+        private bool armed, stopping;
+        private int completed;
+
+        [NinjaScriptProperty]
+        [Display(Name="Enable Playback101 orders", GroupName="Playback test", Order=1)]
+        public bool EnablePlaybackOrders { get; set; }
+
+        private static bool InTest(DateTime t)
+        {
+            // Restrict orders to the validation window. No exclusions within that window.
+            return t.Date >= new DateTime(2025,4,1) && t.Date <= new DateTime(2025,4,2);
+        }
+
+        private bool IsPlayback()
+        {
+            return State == State.Realtime && EnablePlaybackOrders && Account != null &&
+                Account.Name == "Playback101" && Account.Connection != null &&
+                NinjaTrader.Cbi.Connection.PlaybackConnection != null &&
+                (object.ReferenceEquals(Account.Connection,NinjaTrader.Cbi.Connection.PlaybackConnection) ||
+                 (Account.Connection.Options != null && (Account.Connection.Options.Name == "Playback Connection" ||
+                  Account.Connection.Options.Name == "Playback"))) &&
+                Account.Connection.Status == ConnectionStatus.Connected &&
+                Instrument.FullName == Symbol && SetOrderQuantity == SetOrderQuantity.Strategy &&
+                StartBehavior == StartBehavior.WaitUntilFlat && !IsExitOnSessionCloseStrategy;
+        }
+
+        protected override void OnStateChange()
+        {
+            if (State == State.SetDefaults)
+            {
+                Name = "NinjexEsStructuralPlayback";
+                Description = "3A | ES 06-25 Playback101 only. No initial stop. No live or historical orders.";
+                Calculate = Calculate.OnBarClose;
+                EnablePlaybackOrders = false;
+                SetOrderQuantity = SetOrderQuantity.Strategy;
+                EntriesPerDirection = 1;
+                EntryHandling = EntryHandling.AllEntries;
+                BarsRequiredToTrade = 0;
+                StartBehavior = StartBehavior.WaitUntilFlat;
+                IsExitOnSessionCloseStrategy = false;
+                RealtimeErrorHandling = RealtimeErrorHandling.StopCancelClose;
+                TimeInForce = TimeInForce.Gtc;
+                IsInstantiatedOnEachOptimizationIteration = true;
+            }
+            else if (State == State.Configure)
+            {
+                AddDataSeries(BarsPeriodType.Minute,1);
+                // Never adopt or synchronize an account on activation.
+                StartBehavior = StartBehavior.WaitUntilFlat;
+                IsExitOnSessionCloseStrategy = false;
+                SetOrderQuantity = SetOrderQuantity.Strategy;
+                RealtimeErrorHandling = RealtimeErrorHandling.StopCancelClose;
+            }
+            else if (State == State.DataLoaded)
+            {
+                if (Instrument.FullName != Symbol || TickSize != .25 || Instrument.MasterInstrument.PointValue != 50 ||
+                    Calculate != Calculate.OnBarClose || BarsPeriod.BarsPeriodType != BarsPeriodType.Minute ||
+                    BarsPeriod.Value != 5 || BarsPeriod.MarketDataType != MarketDataType.Last)
+                    throw new InvalidOperationException("Use ES 06-25, 5 Minute Last, On bar close.");
+                string zone = NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo.Id;
+                if (zone != "Eastern Standard Time" && zone != "America/New_York" && zone != "US/Eastern")
+                    throw new InvalidOperationException("Use US Eastern platform time.");
+                foreach (var series in BarsArray)
+                    if (series.TradingHours.Name != "CME US Index Futures ETH")
+                        throw new InvalidOperationException("Use CME US Index Futures ETH.");
+                string path = Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData",Name,"3A","ES_06-25",
+                    DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",Inv)+"_"+Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(path);
+                try
+                {
+                    Open(path,"sessions",StructuralReplay.Days);
+                    Open(path,"events",StructuralReplay.Events);
+                    Open(path,"trades",StructuralReplay.Trades);
+                    Open(path,"actions","TimeET,Action,Key,Value,Detail");
+                    Open(path,"orders","TimeET,Name,OrderId,State,Qty,Filled,Avg,Stop,Error,Comment");
+                    Open(path,"fills","TimeET,Name,ExecutionId,OrderId,Side,Qty,Price");
+                    Open(path,"native","Key,Setup,SignalET,EntryET,Entry,ExitET,Exit,Reason,Gross,Net30,High,Low,Within,Marks");
+                    reference = new StructuralReplay(Symbol,ReferenceLine,null);
+                    Print(Name+" | 3A | "+path);
+                }
+                catch { DisposeLogs(); throw; }
+            }
+            else if (State == State.Realtime && reference != null)
+            {
+                queuedSetup = null;
+                armed = IsPlayback();
+                ActionLog(DateTime.MinValue,armed ? "Armed" : "Disabled",0,
+                    armed ? "Playback101" : "Check opt-in, account and Playback connection");
+                if (!armed && EnablePlaybackOrders && Account != null && Account.Name == "Playback101" &&
+                    Account.Connection != null && Account.Connection.Options != null)
+                    ActionLog(DateTime.MinValue,"Gate",0,Account.Connection.Options.Name+" "+Account.Connection.Status);
+                Print(Name+(armed ? " | Armed only on Playback101. No initial stop." : " | Shadow only. Orders disabled."));
+            }
+            else if (State == State.Terminated && files.Count != 0)
+            {
+                armed = false;
+                try
+                {
+                    if (reference != null) reference.Finish();
+                    ActionLog(tickTime,slot == null && queuedSetup == null && fault == null ? "Finished" : "Incomplete",
+                        completed,fault ?? (slot == null ? (queuedSetup ?? "") : slot.State.ToString()));
+                }
+                finally { reference = null; DisposeLogs(); }
+            }
+        }
+
+        private void Open(string path,string key,string header)
+        {
+            var w = new StreamWriter(Path.Combine(path,key+".csv"),false);
+            files.Add(key,w);
+            w.AutoFlush = true;
+            w.WriteLine(header);
+        }
+        private void DisposeLogs()
+        {
+            foreach (var w in files.Values) w.Dispose();
+            files.Clear();
+        }
+        private static string Stamp(DateTime time)
+        {
+            return time == DateTime.MinValue ? "" : time.ToString("yyyy-MM-dd HH:mm:ss.fffffff",Inv);
+        }
+        private void Row(string file,params object[] values)
+        {
+            files[file].WriteLine(string.Join(",",Array.ConvertAll(values,v =>
+                (Convert.ToString(v,Inv) ?? "").Replace(',',' ').Replace('\r',' ').Replace('\n',' '))));
+        }
+        private void ActionLog(DateTime time,string action,double value,string detail)
+        {
+            Row("actions",Stamp(time),action,slot == null ? "" : slot.Key,value,detail);
+        }
+
+        // StructuralReplay invokes the output delegate synchronously at the signal close.
+        // The later virtual Entry record is intentionally ignored. Never read an expected CSV.
+        private void ReferenceLine(string table,string line)
+        {
+            files[table].WriteLine(line);
+            if (table != "events") return;
+            string[] f = line.Split(',');
+            DateTime day = DateTime.ParseExact(f[0],"yyyy-MM-dd",Inv);
+            if (f[3] == "AsiaHigh") asiaDate = day;
+            if (f[3] == "PriorClose") priorDate = day;
+            if (!armed || State != State.Realtime || !InTest(day)) return;
+            if (f[3] == "Gap") throw new InvalidDataException("Gap in session "+f[0]);
+            if (f[3] != "Signal") return;
+            if (asiaDate != day || priorDate != day || queuedSetup != null)
+                throw new InvalidDataException("Missing warmup or duplicate signal.");
+            queuedAt = day.AddMinutes(int.Parse(f[2],Inv));
+            queuedSetup = f[4];
+            ActionLog(queuedAt,"Queued",double.Parse(f[5],Inv),queuedSetup);
+        }
+
+        protected override void OnBarUpdate()
+        {
+            int i = BarsInProgress;
+            if (reference == null || fault != null || i > 1 || CurrentBars[i] < 0) return;
+            try
+            {
+                DateTime end = Times[i][0];
+                reference.Bar(i == 0,end,Opens[i][0],Highs[i][0],Lows[i][0],Closes[i][0]);
+                if (i == 1 && armed && slot != null) slot.Completed(end,Highs[i][0]);
+            }
+            catch (Exception ex) { Fail(ex.Message); ShutdownIfNeeded(); }
+        }
+
+        private void Fail(string message)
+        {
+            if (fault != null) return;
+            fault = message;
+            Print(Name+" | INVALID RUN | "+message);
+            try { ActionLog(tickTime,"Fault",0,message); } catch (IOException) { }
+        }
+
+        private void ShutdownIfNeeded()
+        {
+            // No account-wide liquidation. Limit exceptional closure to this simulated strategy.
+            if (fault == null || stopping || !armed || !IsPlayback()) return;
+            stopping = true;
+            CloseStrategy("NX3Fault");
+        }
+
+        private bool FlatAndClear()
+        {
+            if (Position.MarketPosition != MarketPosition.Flat ||
+                PositionAccount == null || PositionAccount.MarketPosition != MarketPosition.Flat) return false;
+            lock (Account.Orders)
+                foreach (var order in Account.Orders)
+                    if (order.Instrument != null && order.Instrument.FullName == Symbol &&
+                        order.OrderState != OrderState.Cancelled && order.OrderState != OrderState.Filled &&
+                        order.OrderState != OrderState.Rejected) return false;
+            return true;
+        }
+
+        protected override void OnMarketData(MarketDataEventArgs e)
+        {
+            if (!armed || State != State.Realtime || e == null || e.MarketDataType != MarketDataType.Last) return;
+            if (fault != null) { ShutdownIfNeeded(); return; }
+            if (slot == null && queuedSetup == null) return;
+            try
+            {
+                tickTime = e.Time;
+                if (!IsPlayback()) throw new InvalidOperationException("Playback gate lost.");
+                var active = slot;
+                if (active != null)
+                {
+                    active.Last(e.Time,e.Price);
+                    var request = active.Next(e.Time,GetCurrentBid(0));
+                    if (request != PlaybackSlot.Request.None) Dispatch(active,request,e.Time);
+                    // Cancellation may have been acknowledged synchronously. Otherwise
+                    // the next Last event handles the exit or a fill wins the race.
+                    if (fault == null && slot == active && active.State == PlaybackSlot.Phase.ReadySell)
+                        Dispatch(active,active.Next(e.Time,0),e.Time);
+                }
+                if (slot != null || fault != null || queuedSetup == null || e.Time < queuedAt) return;
+                if (!InTest(e.Time) || e.Time >= queuedAt.AddMinutes(1) || !FlatAndClear())
+                    throw new InvalidOperationException("Stale signal, non-flat account or working order.");
+                slot = new PlaybackSlot(queuedAt,queuedSetup);
+                queuedSetup = null;
+                ActionLog(e.Time,"Buy",e.Price,slot.Setup);
+                if (!IsPlayback()) throw new InvalidOperationException("Entry gate lost.");
+                EnterLong(0,1,"NX3B_"+slot.Key);
+            }
+            catch (Exception ex) { Fail(ex.Message); }
+            ShutdownIfNeeded();
+        }
+
+        private void Dispatch(PlaybackSlot s,PlaybackSlot.Request request,DateTime time)
+        {
+            if (!IsPlayback() || slot != s || fault != null || Position.MarketPosition != MarketPosition.Long ||
+                Position.Quantity != 1 || PositionAccount.MarketPosition != MarketPosition.Long || PositionAccount.Quantity != 1)
+                throw new InvalidOperationException("Unexpected playback position.");
+            string entryName = "NX3B_"+s.Key;
+            ActionLog(time,request.ToString(),s.Stop,s.Reason ?? "");
+            switch (request)
+            {
+                case PlaybackSlot.Request.Place:
+                    ExitLongStopMarket(0,true,1,s.Stop,"NX3S_"+s.Key,entryName);
+                    break;
+                case PlaybackSlot.Request.Amend:
+                    if (workingStop == null) throw new InvalidOperationException("Missing stop to amend.");
+                    ChangeOrder(workingStop,1,0,s.Stop);
+                    break;
+                case PlaybackSlot.Request.Cancel:
+                    if (workingStop == null) throw new InvalidOperationException("Missing stop to cancel.");
+                    CancelOrder(workingStop);
+                    break;
+                case PlaybackSlot.Request.Sell:
+                    if (workingStop != null) throw new InvalidOperationException("Stop still active.");
+                    ExitLong(0,1,"NX3X_"+s.Key,entryName);
+                    break;
+                default: throw new InvalidOperationException("Unexpected request.");
+            }
+        }
+
+        protected override void OnOrderUpdate(Order order,double limitPrice,double stopPrice,int quantity,
+            int filled,double averageFillPrice,OrderState orderState,DateTime time,ErrorCode error,string comment)
+        {
+            if (order == null || files.Count == 0) return;
+            try
+            {
+                Row("orders",Stamp(time),order.Name,order.OrderId,orderState,quantity,filled,averageFillPrice,stopPrice,error,comment);
+                // StopCancelClose owns rejection shutdown. Do not issue a competing close.
+                if (orderState == OrderState.Rejected) stopping = true;
+                if (error != ErrorCode.NoError || orderState == OrderState.Rejected || orderState == OrderState.Unknown)
+                { Fail("Order error "+order.Name+" "+orderState+" "+error+" "+comment); return; }
+                if (stopping || fault != null) return;
+                if (slot == null || quantity != 1 || !order.Name.EndsWith("_"+slot.Key,StringComparison.Ordinal))
+                    throw new InvalidOperationException("Unmatched order or quantity.");
+                if (order.Name == "NX3S_"+slot.Key)
+                {
+                    if (orderState == OrderState.Cancelled)
+                    {
+                        workingStop = null;
+                        slot.Cancelled();
+                    }
+                    else if (orderState == OrderState.Filled) workingStop = null;
+                    else if (orderState == OrderState.Working || orderState == OrderState.Accepted)
+                    {
+                        workingStop = order;
+                        slot.Acknowledge(stopPrice);
+                    }
+                }
+                else if (orderState == OrderState.Cancelled) Fail("Market order cancelled.");
+            }
+            catch (Exception ex) { Fail(ex.Message); }
+        }
+
+        protected override void OnExecutionUpdate(Execution execution,string executionId,double price,
+            int quantity,MarketPosition marketPosition,string orderId,DateTime time)
+        {
+            if (files.Count == 0) return;
+            try
+            {
+                if (execution == null || execution.Order == null) throw new InvalidOperationException("Unnamed execution.");
+                string name = execution.Order.Name;
+                var side = execution.Order.OrderAction;
+                Row("fills",Stamp(time),name,executionId,orderId,side,quantity,price);
+                if (stopping || fault != null) return;
+                var s = slot;
+                if (s == null || quantity != 1) throw new InvalidOperationException("Unexpected fill quantity or duplicate.");
+                if (side == OrderAction.Buy && name == "NX3B_"+s.Key)
+                {
+                    s.Buy(time,price);
+                    return;
+                }
+                bool stopped = name == "NX3S_"+s.Key;
+                if (side != OrderAction.Sell || (!stopped && name != "NX3X_"+s.Key))
+                    throw new InvalidOperationException("Unmatched exit.");
+                s.Sell(stopped,price);
+                double gross = (price-s.Entry)*50;
+                Row("native",s.Key,s.Setup,Stamp(s.Signal),Stamp(s.Opened),s.Entry,Stamp(time),price,
+                    s.Reason,gross,gross-30,s.High,s.Low,s.Within,s.Marks);
+                workingStop = null;
+                slot = null;
+                completed++;
+            }
+            catch (Exception ex) { Fail(ex.Message); }
+        }
+    }
+}

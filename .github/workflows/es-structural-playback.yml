@@ -1,0 +1,35 @@
+name: ES structural playback checks
+
+on:
+  pull_request:
+    paths:
+      - 'src/Strategies/NinjexEsStructuralPortfolio/**'
+      - 'tests/es_structural/**'
+      - 'tools/*structural_playback.py'
+      - '.github/workflows/es-structural-playback.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'src/Strategies/NinjexEsStructuralPortfolio/**'
+      - 'tests/es_structural/**'
+      - 'tools/*structural_playback.py'
+      - '.github/workflows/es-structural-playback.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check reference engine and order state transitions
+        run: .\tests\es_structural\Check-3A.cmd
+        shell: cmd
+      - name: Check log reconciliation
+        run: python -B -m unittest discover -s tools -p "test_structural_playback.py" -v

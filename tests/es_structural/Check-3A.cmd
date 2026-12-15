@@ -1,0 +1,18 @@
+@echo off
+setlocal
+set "SRC=%~dp0..\..\src\Strategies\NinjexEsStructuralPortfolio"
+set "COMPILER=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%COMPILER%" set "COMPILER=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+set "TESTDIR=%TEMP%\Ninjex3A_%RANDOM%_%RANDOM%"
+mkdir "%TESTDIR%" || exit /b 1
+"%COMPILER%" /nologo /target:exe /out:"%TESTDIR%\Check3A.exe" "%SRC%\StructuralReplay.cs" "%SRC%\PlaybackSlot.cs" "%~dp0CheckPlayback.cs"
+if errorlevel 1 goto failed
+"%TESTDIR%\Check3A.exe"
+if errorlevel 1 goto failed
+del "%TESTDIR%\Check3A.exe"
+rmdir "%TESTDIR%"
+exit /b 0
+:failed
+if exist "%TESTDIR%\Check3A.exe" del "%TESTDIR%\Check3A.exe"
+rmdir "%TESTDIR%"
+exit /b 1

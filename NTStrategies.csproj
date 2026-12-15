@@ -129,6 +129,8 @@
         <Compile Include="src\Strategies\NinjexEsLevelCandidatePortfolio\Core.cs" />
         <Compile Include="src\Strategies\NinjexEsStructuralPortfolio\Core.cs" />
         <Compile Include="src\Strategies\NinjexEsStructuralPortfolio\StructuralReplay.cs" />
+        <Compile Include="src\Strategies\NinjexEsStructuralPortfolio\PlaybackSlot.cs" />
+        <Compile Include="src\Strategies\NinjexEsStructuralPortfolio\NinjexEsStructuralPlayback.cs" />
         <Compile Include="src\Strategies\NinjexOpeningRangeDisplacementV1\Core.cs" />
         <Compile Include="src\Strategies\NinjexOpeningRangeDisplacementV1\Setup.cs" />
         <Compile Include="src\Strategies\NinjexOpeningRangeDisplacementV1\Orders.cs" />
