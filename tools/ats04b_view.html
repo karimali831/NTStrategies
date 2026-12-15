@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ninjex · ES reclaim review</title>
+<style>
+*{box-sizing:border-box}body{background:#0b121c;color:#ecf2fa;font:14px system-ui,sans-serif;margin:auto;max-width:1480px;padding:24px}
+header,nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}header{justify-content:space-between}h1{font-size:25px;letter-spacing:-.5px;margin:4px 0 8px}
+b{font-weight:630}small,footer,.sub{color:#9baec4;font-size:13px}small{letter-spacing:1.4px;color:#68dacc}nav{margin:16px 0}
+button,select{background:#172638;color:#e7f0ff;border:1px solid #33455a;border-radius:7px;padding:9px 12px;font:inherit;max-width:100%;cursor:pointer}
+button:hover,select:hover{border-color:#69dacf}button:disabled{opacity:.4;cursor:default}
+#toggle{color:#092326;background:#6cdec9;font-weight:650}#facts{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:14px 0}
+#facts div,section{border:1px solid #25364a;border-radius:10px;background:#101b29;padding:12px}
+#facts b{display:block;margin-top:4px;font-size:17px;font-variant-numeric:tabular-nums}section{margin:10px 0;padding-bottom:6px}
+canvas{display:block;width:100%;height:228px;margin-top:6px}#zoom{height:280px}
+.row{justify-content:space-between}#out{color:#ffd082}footer{line-height:1.6;margin-top:12px}
+@media(max-width:780px){body{padding:10px}#facts{grid-template-columns:repeat(3,1fr)}#facts div{padding:7px}#facts b{font-size:15px}}
+</style>
+<header><div><small>NINJEX &nbsp; / &nbsp; ATS–04B</small><h1>ES  ·  Prior-close reclaims</h1><div class="sub">New York time &nbsp; / &nbsp; One-minute signals &nbsp; / &nbsp; Long</div></div><button id="toggle">Reveal next hour</button></header>
+<nav><select aria-label="Review group" id="pool"><option value="Fixed">Fixed · first</option><option value="Repeat">Fixed · later</option><option value="Rank">Rank · first</option><option value="Added">Rank · new dates</option><option value="Control">Matched controls</option><option value="All">All crossings</option></select>
+<button id="prev" aria-label="Previous">←</button><select id="event" aria-label="Signal"></select><button id="next" aria-label="Next">→</button><span id="num" class="sub"></span><button id="pair">Compare control</button></nav>
+<div class="row"><b id="title"></b><span id="out"></span></div><div id="facts"></div>
+<section><div class="row"><b>Session context · 5 min</b><span class="sub">18:00 prior evening through signal &nbsp; · &nbsp; dashed line at 09:30</span></div><canvas id="day"></canvas></section>
+<section><div class="row"><b>Reclaim · 1 min</b><span class="sub">Gold line = prior close &nbsp; · &nbsp; mint line = decision</span></div><canvas id="zoom"></canvas></section>
+<footer id="meta"></footer>
+<footer>Use ← / → to browse and Space to reveal or hide. Changing events hides the outcome. Controls may recur. Membership in a review group is retrospective. The chart uses completed bars only, with a partial five-minute candle at the cutoff. Adverse and favourable moves are in points before costs.</footer>
+<script>
+const {rows,tape}=PAYLOAD;
+const $=id=>document.getElementById(id),byID=new Map(rows.map(x=>[x.ID,x]));
+let group=[],cur,revealed=false,back=null;
+const tm=m=>[Math.floor((1440+m)%1440/60),(1440+m)%60].map(t=>String(t).padStart(2,'0')).join(':');
+const signed=n=>(n>0?'+':'')+n.toFixed(2);
+function selectGroup(){
+ const key=$('pool').value;group=rows.filter(x=>key=='All'||(key=='Rank'?x.rankFirst:key=='Control'?x.Control:x.Pool==key));
+ $('event').replaceChildren(...group.map(x=>new Option(x.Date+'  ·  '+tm(x.Minute),x.ID)));show(0)
+}
+function show(i){back=null;$('event').selectedIndex=(i+group.length)%group.length;cur=group[$('event').selectedIndex];revealed=false;render()}
+function render(){
+ const r=cur;
+ $('toggle').textContent=revealed?'Hide next hour':'Reveal next hour';
+ $('num').textContent=($('event').selectedIndex+1)+' / '+group.length;
+ $('pair').disabled=!back&&!r.Pair;$('pair').textContent=back?'Back to case':'Compare control';
+ $('title').textContent=(back?'Control  /  ':'')+r.Contract+'   ·   '+r.Date+'   ·   '+tm(r.Minute)+' ET';
+ $('out').textContent=revealed?'60 min   '+signed(r.P60)+' pts     /     MAE  '+(-r.TimeLow).toFixed(2)+'     /     MFE  '+r.TimePeak.toFixed(2):'Outcome hidden';
+ $('facts').innerHTML=[['Prior close',r.PDC.toFixed(2)],['Overnight',r.ON.toFixed(2)+' pts'],['20-day rank',Math.round(r.Percentile*100)+'%'],['At / below',r.BelowMinutes+' min'],['Depth',r.Depth.toFixed(2)+' pts'],['Close above','+'+r.Above.toFixed(2)]].map(p=>'<div><span class="sub">'+p[0]+'</span><b>'+p[1]+'</b></div>').join('');
+ $('meta').textContent='Crossing '+r.Ordinal+' today  ·  Fixed rule '+(r.Fixed?'passes':'fails')+'  ·  Rank rule '+(r.Rank?'passes':'fails')+'  ·  Premarket share '+Math.round(r.Share*100)+'%'+(revealed?'  ·  Entry '+r.Entry.toFixed(2)+'  ·  '+(r.ReturnBelow?'First close below PDC after '+r.ReturnBelow+' min':'No close below PDC in the hour'):'');
+ draw(false);draw(true)
+}
+function draw(detail){
+ const r=cur,el=$(detail?'zoom':'day'),ctx=el.getContext('2d'),w=el.clientWidth,h=el.clientHeight,s=devicePixelRatio||1;
+ el.width=w*s;el.height=h*s;ctx.scale(s,s);
+ const [overnight,regular]=tape[r.Date],bars=[],from=detail?Math.max(570,r.Minute-60):-360,until=r.Minute+(revealed?60:0);
+ if(!detail)overnight.forEach((v,i)=>bars.push([-360+i*5,5,...v]));
+ const step=detail?1:5;
+ for(let i=Math.max(570,from);i<until;i+=step){
+  const a=regular.slice(i-570,Math.min(i+step,until)-570);
+  bars.push([i,a.length,a[0][0],Math.max(...a.map(t=>t[1])),Math.min(...a.map(t=>t[2])),a[a.length-1][3]])
+ }
+ const floor=Math.min(r.PDC,...bars.map(b=>b[4])),ceiling=Math.max(r.PDC,...bars.map(b=>b[3])),pad=Math.max(.5,(ceiling-floor)*.07);
+ const x=t=>4+(w-75)*(t-from)/(until-from),y=p=>9+(h-38)*(ceiling+pad-p)/(ceiling-floor+2*pad);
+ function line(a,b,c,d,color,dash=[]){ctx.strokeStyle=color;ctx.setLineDash(dash);ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);ctx.stroke();ctx.setLineDash([])}
+ ctx.font='11px monospace';ctx.fillStyle='#8fa6bf';
+ if(revealed){ctx.fillStyle='#142c37';ctx.fillRect(x(r.Minute),0,x(until)-x(r.Minute),h-23)}
+ for(let j=0;j<=4;j++){const p=floor+(ceiling-floor)*j/4;
+ line(4,y(p),w-69,y(p),'#263548');ctx.fillStyle='#8fa6bf';if(Math.abs(y(p)-y(r.PDC))>14)ctx.fillText(p.toFixed(2),w-63,y(p)+4)}
+ const tick=detail?(w<580?30:15):(w<580?240:120);
+ for(let t=Math.ceil(from/tick)*tick;t<until;t+=tick){line(x(t),0,x(t),h-23,'#223245');ctx.fillStyle='#91a5bd';ctx.fillText(tm(t),Math.max(1,x(t)-16),h-6)}
+ if(from<=570)line(x(570),0,x(570),h-23,'#8fa6bf',[4,4]);
+ for(const [t,n,o,hi,lo,c] of bars){
+  const mid=x(t+n/2),width=Math.max(1,(x(t+n)-x(t))*.7),color=c>=o?'#53d3b6':'#ff8080';
+  line(mid,y(hi),mid,y(lo),color);ctx.fillStyle=color;ctx.fillRect(mid-width/2,Math.min(y(o),y(c)),width,Math.max(1,Math.abs(y(o)-y(c))))
+ }
+ line(4,y(r.PDC),w-69,y(r.PDC),'#ffc770');ctx.fillStyle='#ffc770';ctx.fillText(r.PDC.toFixed(2),w-63,y(r.PDC)+4);
+ line(x(r.Minute),0,x(r.Minute),h-23,'#82f1db',[3,3])
+}
+$('pool').onchange=selectGroup;$('event').onchange=()=>show($('event').selectedIndex);
+$('prev').onclick=()=>show($('event').selectedIndex-1);$('next').onclick=()=>show($('event').selectedIndex+1);
+$('toggle').onclick=()=>{revealed=!revealed;render()};
+$('pair').onclick=()=>{if(back){cur=back;back=null}else{back=cur;cur=byID.get(cur.Pair)}revealed=false;render()};
+window.onresize=render;window.onkeydown=e=>{if(e.target.tagName=='SELECT')return;
+ if(['ArrowRight','ArrowLeft',' '].includes(e.key)){e.preventDefault();$(e.key==' '?'toggle':e.key=='ArrowLeft'?'prev':'next').click()}};
+selectGroup();
+</script></html>
