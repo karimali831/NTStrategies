@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using NinjaTrader.NinjaScript.Strategies;
 using Request = NinjaTrader.NinjaScript.Strategies.PlaybackSlot.Request;
+using Period = Ninjex.ESResearch.PlaybackPeriod;
 
 internal static class CheckPlayback
 {
@@ -17,25 +18,35 @@ internal static class CheckPlayback
     }
     private static void Windows()
     {
-        var pilot = new StructuralPlaybackWindow(false);
-        var full = new StructuralPlaybackWindow(true);
-        Need(pilot.Id=="3A" && full.Id=="3B","window names");
-        int a=0,b=0;
-        for (DateTime t=new DateTime(2025,3,18); t<=new DateTime(2025,4,14); t=t.AddDays(1))
+        var pilot = new StructuralPlaybackWindow(Period.Phase3A);
+        var full = new StructuralPlaybackWindow(Period.Phase3B);
+        var stress = new StructuralPlaybackWindow(Period.Phase3C);
+        var open = new StructuralPlaybackWindow(Period.PlaybackDates);
+        Need(pilot.Id=="3A" && full.Id=="3B" && stress.Id=="3C" && open.Id=="PlaybackDates","window names");
+        int a=0,b=0,c=0;
+        for (DateTime t=new DateTime(2025,2,27); t<=new DateTime(2025,4,14); t=t.AddDays(1))
         {
+            bool weekday = t.DayOfWeek!=DayOfWeek.Saturday && t.DayOfWeek!=DayOfWeek.Sunday;
             bool inPilot = t.Month==4 && (t.Day==1 || t.Day==2);
-            bool inFull = t>=new DateTime(2025,3,19) && t<=new DateTime(2025,4,11)
-                && t.DayOfWeek!=DayOfWeek.Saturday && t.DayOfWeek!=DayOfWeek.Sunday;
+            bool inFull = weekday && t>=new DateTime(2025,3,19) && t<=new DateTime(2025,4,11);
+            bool inStress = weekday && t>=new DateTime(2025,2,28) && t<=new DateTime(2025,3,12);
             DateTime last = t.AddDays(1).AddTicks(-1);
             Need(pilot.Includes(t)==inPilot && pilot.Includes(last)==inPilot,"pilot dates");
             Need(full.Includes(t)==inFull && full.Includes(last)==inFull,"full dates");
+            Need(stress.Includes(t)==inStress && stress.Includes(last)==inStress,"stress dates");
+            Need(open.Includes(t)==weekday && open.Includes(last)==weekday,"playback dates");
             if (pilot.Includes(t)) a++;
             if (full.Includes(t)) b++;
+            if (stress.Includes(t)) c++;
         }
-        Need(a==2 && b==18 && pilot.HasCoverage(a,2) && full.HasCoverage(b,11),"coverage");
-        Need(!full.HasCoverage(a,2) && !full.HasCoverage(b,0) && !full.HasCoverage(b-1,11)
-            && !full.HasCoverage(b,12) && !pilot.HasCoverage(a,0),"missing or extra trades");
-        Console.WriteLine("PASS  3A and 3B boundaries, warm-up, weekends and incomplete runs");
+        Need(a==2 && b==18 && c==9 && pilot.HasCoverage(a,2,2) && full.HasCoverage(b,11,11)
+            && stress.HasCoverage(c,9,9),"coverage");
+        Need(!full.HasCoverage(a,2,2) && !full.HasCoverage(b,0,0) && !full.HasCoverage(b-1,11,11)
+            && !full.HasCoverage(b,12,12) && !pilot.HasCoverage(a,0,0) && !stress.HasCoverage(c,9,10),
+            "missing or extra trades");
+        Need(open.HasCoverage(1,0,0) && open.HasCoverage(61,28,28) && !open.HasCoverage(0,0,0)
+            && !open.HasCoverage(15,7,8),"coverage must match observed sessions");
+        Console.WriteLine("PASS  Playback dates and 3A through 3C boundaries, weekends and incomplete runs");
     }
 
     private static void Cases()

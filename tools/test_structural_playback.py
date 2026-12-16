@@ -1,4 +1,4 @@
-"""Synthetic 3A and 3B log checks. No execution adapter is invoked."""
+"""Synthetic quarterly ES log checks. No execution adapter is invoked."""
 import contextlib
 import csv
 from datetime import datetime,timedelta
@@ -23,37 +23,47 @@ class PlaybackAudit(unittest.TestCase):
         self.ref.mkdir();self.path.mkdir()
         self.fixture()
 
-    def fixture(self,full=False):
+    def fixture(self,full=False,stress=False):
+        contract='ES 03-25' if stress else 'ES 06-25'
         d1='2025-04-01';d2='2025-04-02'
         k1='20250401_1055';k2='20250402_1032'
         buys=[(d1,k1,'Asia high',655,5000.,5010.,'Stop',470.),
               (d2,k2,'Prior close',632,5100.,5115.,'Time',720.)]
         trades=[];events=[];actions=[['','Armed','',0,'Playback101']];orders=[];fills=[];native=[]
         sessions=[[d1,'Complete'],[d2,'Complete']]
-        if full:
-            actions.insert(0,['','Window','',0,'3B'])
+        if full or stress:
+            actions.insert(0,['','Window','',0,'3C' if stress else '3B'])
             # Synthetic prices. Include both same-day pairs and distinct stop instructions.
             sessions=[[d.strftime('%Y-%m-%d'),'Complete'] for i in range(24)
                       if (d:=datetime(2025,3,19)+timedelta(days=i)).weekday()<5]
             clock=['0319_0935','0320_1040','0320_1239','0327_1040','0331_1130',
                    '0401_1055','0402_1032','0407_1000','0409_0935','0411_1145','0411_1250']
+            prior=(2,6,9)
+            if stress:
+                actions.insert(1,['','Contract','',0,contract])
+                sessions=[[d.strftime('%Y-%m-%d'),'Complete'] for i in range(13)
+                          if (d:=datetime(2025,2,28)+timedelta(days=i)).weekday()<5]
+                clock=['0228_1005','0303_1044','0305_1210','0305_1405','0307_0950',
+                       '0307_1333','0311_0944','0311_1455','0312_1043']
+                prior=(1,2,5,6,8)
             buys=[]
             for i,hm in enumerate(clock):
                 key='2025'+hm
                 t=datetime.strptime(key,'%Y%m%d_%H%M')
                 entry=5000+i*20
-                buys.append((t.date().isoformat(),key,'Prior close' if i in (2,6,9) else 'Asia high',
+                buys.append((t.date().isoformat(),key,'Prior close' if i in prior else 'Asia high',
                              t.hour*60+t.minute,entry,entry+10,'Stop',470.))
         for d,k,setup,t,entry,exit_,reason,net in buys:
             start=d+f' {t//60:02}:{t%60:02}:00.0000000'
-            arm_min=t+5 if full else 660
-            exit_min=t+10 if full else 692
+            arm_min=t+5 if full or stress else 660
+            exit_min=t+10 if full or stress else 692
             day=datetime.fromisoformat(d)
             arm=(day+timedelta(minutes=arm_min,milliseconds=150)).isoformat(' ')
             end=(day+timedelta(minutes=exit_min,seconds=-5 if reason=='Stop' else 0)).isoformat(' ')
             trades.append([d,t,setup,entry,exit_min,exit_,'Stop' if reason=='Stop' else '60m',net])
             events.extend([[d,t,'Signal',setup,entry],[d,arm_min,'Protect',setup,entry+10]])
             if d==d2:events.append([d,690,'Overlap','Asia high',entry+25])
+            if k=='20250307_0950':events.append([d,617,'Overlap','Prior close',entry+25])
             actions.extend([[start,'Queued','',entry,setup],[start,'Buy',k,entry,setup],
                             [arm,'Place',k,entry+10,'']])
             orders.extend([['NX3B_'+k,'Filled',1,1,0,'NoError'],['NX3S_'+k,'Working',1,0,entry+10,'NoError']])
@@ -67,7 +77,7 @@ class PlaybackAudit(unittest.TestCase):
             native.append([k,setup,start,start,entry,end,exit_,reason,net+30,net,50])
         actions.append(['','Finished','',len(buys),''])
         def reference(path,table,header,rows):
-            save(path,table,'Date Contract '+header,[[r[0],'ES 06-25',*r[1:]] for r in rows])
+            save(path,table,'Date Contract '+header,[[r[0],contract,*r[1:]] for r in rows])
         for path in [self.ref,self.path]:
             reference(path,'sessions','Status',sessions)
             reference(path,'events','Minute Event Setup Value',events)
@@ -122,6 +132,59 @@ class PlaybackAudit(unittest.TestCase):
         self.fixture(True)
         with self.assertRaisesRegex(ValueError,'export is 3B'):
             compare(self.ref,self.path,'3A')
+
+    def test_stress(self):
+        self.fixture(stress=True)
+        errors,review,rows,total=compare(self.ref,self.path,'3C')
+        self.assertEqual((errors,review,len(rows),total),([],[],9,4230.))
+        self.assertTrue(rows[0].startswith('20250228_1005'))
+        self.assertTrue(rows[-1].startswith('20250312_1043'))
+        self.alter('actions',1,Detail='ES 06-25')
+        self.assertTrue(self.audit()[0])
+
+    def playback_dates(self):
+        # Different year, expiry and date range. Include historical preload and a no-signal day.
+        for folder in (self.ref,self.path):
+            for path in folder.glob('*.csv'):
+                x=path.read_text().replace('ES 06-25','ES 12-26')
+                path.write_text(x.replace('2025-04-','2026-12-').replace('202504','202612'))
+            save(folder,'sessions','Date Contract Status',
+                 [[day,'ES 12-26','Complete'] for day in
+                  ('2026-11-30','2026-12-01','2026-12-02','2026-12-03')])
+        actions=read(self.path,'actions')
+        rows=[['','Window','',0,'PlaybackDates'],['','Contract','',0,'ES 12-26']]
+        rows.extend(r.values() for r in actions[:-1])
+        rows.extend([day+' 00:00:00','Session','',count,'Complete']
+                    for day,count in [('2026-12-01',1),('2026-12-02',1),('2026-12-03',0)])
+        rows.append(actions[-1].values())
+        save(self.path,'actions','TimeET Action Key Value Detail',rows)
+
+    def test_playback_dates(self):
+        self.playback_dates()
+        errors,notes,rows,total=compare(self.ref,self.path,'PlaybackDates')
+        self.assertEqual((errors,notes,len(rows),total),([],[],2,1190.))
+        self.alter('sessions',2,Contract='ES 03-27')
+        self.assertTrue(self.audit()[0])
+
+    def test_custom_inspection(self):
+        self.playback_dates()
+        root=self.path.parent/'Playback'
+        target=root/'PlaybackDates'/'ES_12-26'/'20261216_090000_playback'
+        target.parent.mkdir(parents=True)
+        self.path.rename(target)
+        output=io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(inspect_run(root),'PlaybackDates')
+        self.assertIn('ES 12-26',output.getvalue())
+        self.assertIn('3 complete sessions',output.getvalue())
+
+    def test_custom_rejects_missing_session_or_bad_contract(self):
+        self.playback_dates()
+        self.alter('actions',-3)
+        self.assertTrue(self.audit()[0])
+        self.alter('actions',1,Detail='MES 12-26')
+        with self.assertRaisesRegex(ValueError,'quarterly ES'):
+            self.audit()
 
     def test_full_rejects_incomplete_runs(self):
         for table,n,change in [('actions',1,{'Action':'Disabled'}),('actions',-1,{'Action':'Incomplete'}),

@@ -1,23 +1,55 @@
 using System;
 
+namespace Ninjex.ESResearch
+{
+    public enum PlaybackPeriod { PlaybackDates, Phase3A, Phase3B, Phase3C }
+}
+
 namespace NinjaTrader.NinjaScript.Strategies
 {
-    // The wider replay requires a separate opt-in. Never infer eligibility from the
-    // chart range, folder name or current date. Counts are for end-of-run reporting only.
+    // Date presets are optional. No expiry, expected trade count or reference file
+    // is used to generate signals. PlaybackDates follows the Playback connection.
     internal sealed class StructuralPlaybackWindow
     {
         internal readonly string Id;
         internal readonly DateTime First, Last;
         internal readonly int Sessions, Trades;
 
-        internal StructuralPlaybackWindow(bool phase3B)
+        internal StructuralPlaybackWindow(Ninjex.ESResearch.PlaybackPeriod period)
         {
-            Id = phase3B ? "3B" : "3A";
-            First = phase3B ? new DateTime(2025,3,19) : new DateTime(2025,4,1);
-            Last = phase3B ? new DateTime(2025,4,11) : new DateTime(2025,4,2);
-            Sessions = phase3B ? 18 : 2;
-            Trades = phase3B ? 11 : 2;
+            switch (period)
+            {
+                case Ninjex.ESResearch.PlaybackPeriod.PlaybackDates:
+                    Id = "PlaybackDates";
+                    First = DateTime.MinValue;
+                    Last = DateTime.MaxValue;
+                    break;
+                case Ninjex.ESResearch.PlaybackPeriod.Phase3A:
+                    Id = "3A";
+                    First = new DateTime(2025,4,1);
+                    Last = new DateTime(2025,4,2);
+                    Sessions = 2;
+                    Trades = 2;
+                    break;
+                case Ninjex.ESResearch.PlaybackPeriod.Phase3B:
+                    Id = "3B";
+                    First = new DateTime(2025,3,19);
+                    Last = new DateTime(2025,4,11);
+                    Sessions = 18;
+                    Trades = 11;
+                    break;
+                case Ninjex.ESResearch.PlaybackPeriod.Phase3C:
+                    Id = "3C";
+                    First = new DateTime(2025,2,28);
+                    Last = new DateTime(2025,3,12);
+                    Sessions = 9;
+                    Trades = 9;
+                    break;
+                default: throw new ArgumentOutOfRangeException("period");
+            }
         }
+
+        internal bool FollowsPlayback { get { return Sessions == 0; } }
 
         internal bool Includes(DateTime time)
         {
@@ -25,9 +57,18 @@ namespace NinjaTrader.NinjaScript.Strategies
                 time.DayOfWeek != DayOfWeek.Saturday && time.DayOfWeek != DayOfWeek.Sunday;
         }
 
-        internal bool HasCoverage(int sessions, int fillsClosed)
+        internal bool HasCoverage(int sessions, int fillsClosed, int referenceTrades)
         {
-            return sessions == Sessions && fillsClosed == Trades;
+            if (sessions == 0 || fillsClosed != referenceTrades) return false;
+            return FollowsPlayback || (sessions == Sessions && fillsClosed == Trades);
+        }
+
+        internal string Summary(int sessions, int fillsClosed)
+        {
+            if (FollowsPlayback)
+                return sessions+(sessions==1 ? " complete session | " : " complete sessions | ")+
+                    fillsClosed+(fillsClosed==1 ? " simulated trade" : " simulated trades");
+            return sessions+"/"+Sessions+" complete sessions | "+fillsClosed+"/"+Trades+" simulated trades";
         }
     }
 
