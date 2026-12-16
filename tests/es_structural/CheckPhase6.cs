@@ -106,12 +106,15 @@ internal static class CheckPhase6
         string audit=Environment.GetEnvironmentVariable("NX_TEST_AUDIT");
         if (!String.IsNullOrEmpty(audit))
         {
-            var info=new System.Diagnostics.ProcessStartInfo("python","-B \""+audit+"\" \""+Path.Combine(root,"NinjexData")+"\"");
-            info.UseShellExecute=false;
-            using (var process=System.Diagnostics.Process.Start(info))
+            foreach (string checker in new string[] {audit,Path.Combine(Path.GetDirectoryName(audit),"review_structural_playback.py")})
             {
-                process.WaitForExit();
-                Need(process.ExitCode==0,"paired CSV reconciliation failed");
+                var info=new System.Diagnostics.ProcessStartInfo("python","-B \""+checker+"\" \""+Path.Combine(root,"NinjexData")+"\"");
+                info.UseShellExecute=false;
+                using (var process=System.Diagnostics.Process.Start(info))
+                {
+                    process.WaitForExit();
+                    Need(process.ExitCode==0,"paired CSV reconciliation failed");
+                }
             }
         }
     }
@@ -166,6 +169,15 @@ internal static class CheckPhase6
     internal static void Run()
     {
         Warmup(false); Warmup(true);
+        var recording=Es(false,true);
+        recording.EnablePlaybackOrders=false;
+        Start(recording);
+        recording.Bar(D.AddMinutes(959),false,5001);
+        Overnight(recording,D.AddDays(1),false);
+        for (int t=571;t<=960;t++) recording.Bar(D.AddDays(1).AddMinutes(t),false,t==575 ? 5011 : 5001);
+        recording.SetState(State.Terminated);
+        Need(recording.Buys.Count==0 && recording.Output.Exists(v=>v.Contains("Captured | 1 complete sessions | 1 signals")),
+            "order-free ES-only fallback");
         Engine();
         var es=Es(true,false);
         es.EnablePlaybackOrders=true;

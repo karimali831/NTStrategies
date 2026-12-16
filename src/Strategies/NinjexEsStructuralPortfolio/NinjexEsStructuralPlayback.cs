@@ -31,7 +31,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private DateTime selectedDay, activeDay, gapDay, lastMinute;
         private string gapDetail, runId, minuteCore;
         private int skipped, signalsSent;
-        private bool publisherActive;
+        private bool publisherActive, captureOnly;
 
         [NinjaScriptProperty]
         [Display(Name="Publish signals to MES (no ES orders)", GroupName="Playback test", Order=3)]
@@ -149,6 +149,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Open(path,"orders","TimeET,Name,OrderId,State,Qty,Filled,Avg,Stop,Error,Comment");
                     Open(path,"fills","TimeET,Name,ExecutionId,OrderId,Side,Qty,Price");
                     Open(path,"native","Key,Setup,SignalET,EntryET,Entry,ExitET,Exit,Reason,Gross,Net30,High,Low,Within,Marks");
+                    if (window.FollowsPlayback)
+                    {
+                        Open(path,"rth","Date,Contract,Minute,Open,High,Low,Close,Setup");
+                        files["rth"].AutoFlush=false;
+                    }
                     reference = new StructuralReplay(contract,ReferenceLine,null);
                     ActionLog(DateTime.MinValue,"Window",0,window.Id);
                     ActionLog(DateTime.MinValue,"Contract",0,contract);
@@ -181,6 +186,13 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Print(Name+" | Publishing "+contract+" to M"+contract+" | No ES orders | Enable MES now while paused.");
                     return;
                 }
+                if (window.FollowsPlayback && !EnablePlaybackOrders && Connected())
+                {
+                    captureOnly=true;
+                    ActionLog(DateTime.MinValue,"Capturing",0,runId);
+                    Print(Name+" | Capturing ES for Phase 5 comparison | No orders. No MES fills.");
+                    return;
+                }
                 ActionLog(DateTime.MinValue,armed ? "Armed" : "Disabled",0,
                     armed ? "Playback101" : "Check opt-in, account and Playback connection");
                 if (!armed && EnablePlaybackOrders && Account != null && Account.Name == "Playback101" &&
@@ -199,6 +211,15 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if (reference != null) reference.Finish();
                     bool ok = wasArmed && slot == null && queuedSetup == null && fault == null && !partialSession &&
                         window.HasCoverage(completeSessions,completed,referenceTrades);
+                    if (captureOnly)
+                    {
+                        bool saved=completeSessions>0 && !partialSession && fault==null;
+                        string label=completeSessions+" complete sessions | "+signalsSent+" signals | "+skipped+" skipped dates";
+                        if (fault!=null) label+=" | "+fault;
+                        ActionLog(lastMinute,saved ? "Captured" : "Incomplete",signalsSent,label);
+                        Print(Name+" | "+(saved ? "Captured" : "Incomplete")+" | "+label);
+                        return;
+                    }
                     if (publisherActive)
                     {
                         ok = completeSessions > 0 && fault == null && !partialSession && publisher.Empty;
@@ -279,11 +300,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
             activeDay = end.Date;
-            if (publisher != null)
-            {
-                shorts = new StructuralShorts(reference.FrozenAsiaHigh,reference.OvernightTicks);
-                publisher.Send(end,"Begin",contract,reference.FrozenAsiaHigh);
-            }
+            if (window.FollowsPlayback) shorts = new StructuralShorts(reference.FrozenAsiaHigh,reference.OvernightTicks);
+            if (publisher != null) publisher.Send(end,"Begin",contract,reference.FrozenAsiaHigh);
         }
 
         private void ReferenceLine(string table,string line)
@@ -324,11 +342,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                     throw new InvalidDataException("Gap in session "+f[0]+" at ET minute "+f[2]);
                 return;
             }
-            if ((!armed && publisher == null) || State != State.Realtime || activeDay != day || f[3]!="Signal") return;
+            if ((!armed && !captureOnly && publisher == null) || State != State.Realtime || activeDay != day || f[3]!="Signal") return;
             if (queuedSetup != null || minuteCore != null)
                 throw new InvalidDataException("Duplicate or undelivered core signal on "+f[0]+" at ET minute "+f[2]);
             minuteCore = f[4];
-            if (publisher != null) return;
+            if (!armed) return;
             queuedAt = day.AddMinutes(int.Parse(f[2],Inv));
             queuedSetup = f[4];
             ActionLog(queuedAt,"Queued",double.Parse(f[5],Inv),queuedSetup);
@@ -347,22 +365,28 @@ namespace NinjaTrader.NinjaScript.Strategies
                 {
                     if (end <= lastMinute) throw new InvalidDataException("Repeated or reversed playback minute "+Stamp(end));
                     lastMinute=end;
-                    if (publisher != null)
-                    {
-                        if (!Connected()) throw new InvalidOperationException("ES publisher lost Playback101.");
-                        publisher.Beat(end);
-                    }
+                    if ((publisher != null || captureOnly) && !Connected())
+                        throw new InvalidOperationException("ES capture lost Playback101.");
+                    if (publisher != null) publisher.Beat(end);
                     if (t>=571 && t<=960 && selectedDay!=end.Date) SelectDay(end);
                 }
                 minuteCore = null;
+                // Finish() reports the session inside the 16:00 reference call.
+                bool record=liveMinute && window.FollowsPlayback && (armed || captureOnly || publisher!=null)
+                    && activeDay==end.Date && t>=571 && t<=960;
                 reference.Bar(i == 0,end,Opens[i][0],Highs[i][0],Lows[i][0],Closes[i][0]);
-                if (liveMinute && publisher != null && activeDay==end.Date && t>=571 && t<=900)
+                if (record)
                 {
                     string setup = shorts.Minute(t,Opens[i][0],Lows[i][0],Closes[i][0],minuteCore);
+                    Row("rth",end.ToString("yyyy-MM-dd",Inv),contract,t,Opens[i][0],Highs[i][0],Lows[i][0],Closes[i][0],setup);
+                    if (t==960) files["rth"].Flush();
                     if (setup!=null)
                     {
-                        publisher.Send(end,"Signal",setup,Closes[i][0]);
-                        ActionLog(end,"PublishedSignal",Closes[i][0],setup);
+                        if (publisher!=null)
+                        {
+                            publisher.Send(end,"Signal",setup,Closes[i][0]);
+                            ActionLog(end,"PublishedSignal",Closes[i][0],setup);
+                        }
                         signalsSent++;
                     }
                 }

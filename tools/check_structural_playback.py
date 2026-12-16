@@ -95,7 +95,7 @@ def inspect_run(folder,requested=None):
     progress=str(count) if phase==PLAYBACK else f'{count}/{len(days)}'
     print(f'{phase} | {symbol} | {span} | {progress} complete sessions')
     print('State |',' | '.join(r['Action']+' '+r['Detail'] for r in actions
-          if r['Action'] in ('Armed','Disabled','Gate','Fault','Incomplete','Finished','Publishing','Published')) or 'Waiting for Realtime')
+          if r['Action'] in ('Armed','Disabled','Gate','Fault','Incomplete','Finished','Publishing','Published','Capturing','Captured')) or 'Waiting for Realtime')
     print('Queued signals',sum(r['Action']=='Queued' for r in actions),
           '| fills',len(read(folder,'fills')),'| simulated trades',len(read(folder,'native')))
     skipped = [a for a in actions if a['Action']=='Skipped']

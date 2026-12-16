@@ -8,8 +8,6 @@ from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
-import numpy as np
-
 import structural_phase4 as p4
 
 
@@ -393,6 +391,7 @@ class Journal:
         return ts, p4.ledger(fills,ts)
 
     def compare(self, days):
+        import numpy as np
         f = [t for d in days for t in self.adds[d.day]]
         adds = [t.trade for t in f]
         ts, ds = self.path(days)
@@ -488,6 +487,7 @@ def nominate(days, fixed):
 
 def uncertainty(increments, repeats=5000, width=20, seed=51216):
     """Simultaneous, centered moving-block bounds for total incremental net."""
+    import numpy as np
     matrix = np.asarray(increments,dtype=float).T
     n = matrix.shape[0]
     rng = np.random.default_rng(seed)
@@ -552,6 +552,7 @@ def benchmark(days, output):
     """Context check. Randomly retain the same number of 09:45 shorts per expiry.
     This is a retrospective comparator. No matching on subsequent trading activity.
     """
+    import numpy as np
     pool = defaultdict(list)
     trial = defaultdict(list)
     for d in days:
