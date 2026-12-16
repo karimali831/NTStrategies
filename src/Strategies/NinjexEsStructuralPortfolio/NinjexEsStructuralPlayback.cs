@@ -23,7 +23,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private string queuedSetup, fault;
         private bool armed, stopping, partialSession;
         private int completed, completeSessions, referenceTrades;
-        private Ninjex.ESResearch.PlaybackPeriod playbackWindow;
+        private global::Ninjex.ESResearch.PlaybackPeriod playbackWindow;
         private bool windowSpecified;
 
         [NinjaScriptProperty]
@@ -32,7 +32,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         [NinjaScriptProperty]
         [Display(Name="Playback window", GroupName="Playback test", Order=2)]
-        public Ninjex.ESResearch.PlaybackPeriod PlaybackWindow
+        public global::Ninjex.ESResearch.PlaybackPeriod PlaybackWindow
         {
             get { return playbackWindow; }
             set { playbackWindow = value; windowSpecified = true; }
@@ -43,11 +43,11 @@ namespace NinjaTrader.NinjaScript.Strategies
         [System.ComponentModel.Browsable(false)]
         public bool UsePhase3B
         {
-            get { return PlaybackWindow == Ninjex.ESResearch.PlaybackPeriod.Phase3B; }
+            get { return PlaybackWindow == global::Ninjex.ESResearch.PlaybackPeriod.Phase3B; }
             set
             {
                 if (!windowSpecified)
-                    playbackWindow = value ? Ninjex.ESResearch.PlaybackPeriod.Phase3B : Ninjex.ESResearch.PlaybackPeriod.Phase3A;
+                    playbackWindow = value ? global::Ninjex.ESResearch.PlaybackPeriod.Phase3B : global::Ninjex.ESResearch.PlaybackPeriod.Phase3A;
             }
         }
         public bool ShouldSerializeUsePhase3B() { return false; }
@@ -73,7 +73,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Description = "Any quarterly ES chart on Playback101. Use playback dates or a test preset. No initial stop.";
                 Calculate = Calculate.OnBarClose;
                 EnablePlaybackOrders = false;
-                playbackWindow = Ninjex.ESResearch.PlaybackPeriod.PlaybackDates;
+                playbackWindow = global::Ninjex.ESResearch.PlaybackPeriod.PlaybackDates;
                 windowSpecified = false;
                 SetOrderQuantity = SetOrderQuantity.Strategy;
                 EntriesPerDirection = 1;
