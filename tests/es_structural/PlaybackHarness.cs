@@ -10,6 +10,13 @@ using NinjaTrader.NinjaScript;
 using NinjaTrader.NinjaScript.Strategies;
 using Period = Ninjex.ESResearch.PlaybackPeriod;
 
+// Shared strategies such as NinjexOpeningBracketMath declare this sibling namespace.
+// Include it in the isolated build so relative Ninjex.ESResearch references fail here too.
+namespace NinjaTrader.NinjaScript.Ninjex
+{
+    internal static class SharedNamespaceMarker { }
+}
+
 namespace System.ComponentModel.DataAnnotations
 {
     public sealed class DisplayAttribute : Attribute
