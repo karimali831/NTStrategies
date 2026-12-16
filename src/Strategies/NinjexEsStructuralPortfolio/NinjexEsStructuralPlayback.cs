@@ -25,6 +25,22 @@ namespace NinjaTrader.NinjaScript.Strategies
         private int completed, completeSessions, referenceTrades;
         private global::Ninjex.ESResearch.PlaybackPeriod playbackWindow;
         private bool windowSpecified;
+        private StructuralSample sample;
+        private StructuralPipe publisher;
+        private StructuralShorts shorts;
+        private DateTime selectedDay, activeDay, gapDay, lastMinute;
+        private string gapDetail, runId, minuteCore;
+        private int skipped, signalsSent;
+        private bool publisherActive;
+
+        [NinjaScriptProperty]
+        [Display(Name="Publish signals to MES (no ES orders)", GroupName="Playback test", Order=3)]
+        public bool PublishToMes { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name="Match Phase 5 dates", GroupName="Playback test", Order=4)]
+        public bool MatchPhase5Dates { get; set; }
+
 
         [NinjaScriptProperty]
         [Display(Name="Enable Playback101 orders", GroupName="Playback test", Order=1)]
@@ -54,7 +70,12 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         private bool IsPlayback()
         {
-            return State == State.Realtime && EnablePlaybackOrders && Account != null &&
+            return !PublishToMes && EnablePlaybackOrders && Connected();
+        }
+
+        private bool Connected()
+        {
+            return State == State.Realtime && Account != null &&
                 Account.Name == "Playback101" && Account.Connection != null &&
                 NinjaTrader.Cbi.Connection.PlaybackConnection != null &&
                 (object.ReferenceEquals(Account.Connection,NinjaTrader.Cbi.Connection.PlaybackConnection) ||
@@ -72,7 +93,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Name = "NinjexEsStructuralPlayback";
                 Description = "Any quarterly ES chart on Playback101. Use playback dates or a test preset. No initial stop.";
                 Calculate = Calculate.OnBarClose;
-                EnablePlaybackOrders = false;
+                EnablePlaybackOrders = PublishToMes = MatchPhase5Dates = false;
                 playbackWindow = global::Ninjex.ESResearch.PlaybackPeriod.PlaybackDates;
                 windowSpecified = false;
                 SetOrderQuantity = SetOrderQuantity.Strategy;
@@ -112,8 +133,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                     foreach (var series in BarsArray)
                         if (series.TradingHours.Name != "CME US Index Futures ETH")
                             throw new InvalidOperationException("Use CME US Index Futures ETH.");
+                    if (PublishToMes && EnablePlaybackOrders)
+                        throw new InvalidOperationException("MES publisher must have Enable Playback101 orders OFF on ES.");
+                    if ((PublishToMes || MatchPhase5Dates) && !window.FollowsPlayback)
+                        throw new InvalidOperationException("Choose PlaybackDates for MES or Phase 5 date matching.");
+                    sample = MatchPhase5Dates ? new StructuralSample(contract) : null;
                     string path = Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData",Name,window.Id,contract.Replace(' ','_'),
                         DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",Inv)+"_"+Guid.NewGuid().ToString("N"));
+                    runId = Path.GetFileName(path);
                     Directory.CreateDirectory(path);
                     Open(path,"sessions",StructuralReplay.Days);
                     Open(path,"events",StructuralReplay.Events);
@@ -127,6 +154,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                     ActionLog(DateTime.MinValue,"Contract",0,contract);
                     string range = window.FollowsPlayback ? "Playback dates" :
                         window.First.ToString("yyyy-MM-dd",Inv)+" to "+window.Last.ToString("yyyy-MM-dd",Inv)+" ET";
+                    if (sample != null)
+                    {
+                        range = "Phase 5 dates "+sample.Start.ToString("yyyy-MM-dd",Inv)+" to "+sample.End.ToString("yyyy-MM-dd",Inv);
+                        ActionLog(DateTime.MinValue,"Calendar",0,"Phase5");
+                    }
                     Print(Name+" | "+window.Id+" | "+contract+" | "+range+" | "+path);
                 }
                 catch (Exception ex)
@@ -140,6 +172,15 @@ namespace NinjaTrader.NinjaScript.Strategies
             {
                 queuedSetup = null;
                 armed = IsPlayback();
+                if (PublishToMes)
+                {
+                    if (!Connected()) throw new InvalidOperationException("ES publisher requires connected Playback101.");
+                    publisher = StructuralPipe.Publish(contract,runId,sample != null);
+                    publisherActive = true;
+                    ActionLog(DateTime.MinValue,"Publishing",0,runId);
+                    Print(Name+" | Publishing "+contract+" to M"+contract+" | No ES orders | Enable MES now while paused.");
+                    return;
+                }
                 ActionLog(DateTime.MinValue,armed ? "Armed" : "Disabled",0,
                     armed ? "Playback101" : "Check opt-in, account and Playback connection");
                 if (!armed && EnablePlaybackOrders && Account != null && Account.Name == "Playback101" &&
@@ -150,6 +191,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             else if (State == State.Terminated && files.Count != 0)
             {
+                if (publisher != null) publisher.End();
                 bool wasArmed = armed;
                 armed = false;
                 try
@@ -157,8 +199,19 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if (reference != null) reference.Finish();
                     bool ok = wasArmed && slot == null && queuedSetup == null && fault == null && !partialSession &&
                         window.HasCoverage(completeSessions,completed,referenceTrades);
+                    if (publisherActive)
+                    {
+                        ok = completeSessions > 0 && fault == null && !partialSession && publisher.Empty;
+                        string result = completeSessions+" complete sessions | "+signalsSent+" ES signals | "+skipped+" skipped";
+                        if (fault != null) result += " | "+fault;
+                        if (!publisher.Empty) result += " | Undelivered messages";
+                        ActionLog(lastMinute,ok ? "Published" : "Incomplete",signalsSent,result);
+                        Print(Name+" | "+(ok ? "Published" : "Incomplete")+" | "+result);
+                        return;
+                    }
                     string status = ok ? "Finished" : "Incomplete";
                     string summary = window.Summary(completeSessions,completed);
+                    if (skipped != 0) summary += " | "+skipped+" skipped (see actions)";
                     if (!wasArmed) summary += " | Orders were not armed";
                     if (partialSession) summary += " | Partial session";
                     if (completed != referenceTrades) summary += " | Completed sessions expected "+referenceTrades+" trades";
@@ -197,8 +250,42 @@ namespace NinjaTrader.NinjaScript.Strategies
             Row("actions",Stamp(time),action,slot == null ? "" : slot.Key,value,detail);
         }
 
-        // StructuralReplay invokes the output delegate synchronously at the signal close.
-        // The later virtual Entry record is intentionally ignored. Never read an expected CSV.
+        private bool Includes(DateTime day)
+        {
+            return window.Includes(day) && (sample == null || sample.Contains(day));
+        }
+
+        // A missing prior must not enable the independent Asia trade in the v1
+        // reference. Keep feeding it bars so today can seed tomorrow's prior close.
+        private void SelectDay(DateTime end)
+        {
+            selectedDay = end.Date;
+            activeDay = DateTime.MinValue;
+            shorts = null;
+            if (!window.Includes(end)) return;
+            string why = !Includes(end) ? "Outside study calendar" :
+                end.TimeOfDay != TimeSpan.FromMinutes(571) ? "Started after the RTH open" :
+                gapDay == end.Date ? gapDetail :
+                asiaDate != end.Date ? "Missing overnight or Asia context" :
+                priorDate != end.Date ? "Missing previous US close" : null;
+            if (why != null)
+            {
+                if (!window.FollowsPlayback && armed) throw new InvalidDataException(why+" on "+end.ToString("yyyy-MM-dd",Inv));
+                skipped++;
+                ActionLog(end,"Skipped",0,why);
+                Print(Name+" | Skipped "+end.ToString("yyyy-MM-dd",Inv)+" | "+why+" | Continuing");
+                if (publisher != null) publisher.Send(end,"Skipped",why,0);
+                if (sample != null && Includes(end)) partialSession=true;
+                return;
+            }
+            activeDay = end.Date;
+            if (publisher != null)
+            {
+                shorts = new StructuralShorts(reference.FrozenAsiaHigh,reference.OvernightTicks);
+                publisher.Send(end,"Begin",contract,reference.FrozenAsiaHigh);
+            }
+        }
+
         private void ReferenceLine(string table,string line)
         {
             files[table].WriteLine(line);
@@ -207,27 +294,41 @@ namespace NinjaTrader.NinjaScript.Strategies
             DateTime day = DateTime.ParseExact(f[0],"yyyy-MM-dd",Inv);
             if (table == "sessions")
             {
-                // Historical chart preload provides context only. Record the actual playback
-                // sessions so the checker can exclude warm-up dates, even on zero-trade days.
-                if (!window.Includes(day) || (State != State.Realtime && State != State.Terminated)) return;
+                if (activeDay != day) return;
                 if (f[2] == "Complete")
                 {
                     completeSessions++;
                     int count = int.Parse(f[9],Inv);
                     referenceTrades += count;
                     if (window.FollowsPlayback) ActionLog(day,"Session",count,f[2]);
+                    if (publisher != null) publisher.Send(day.AddHours(16),"Session",f[2],count);
+                    if (window.FollowsPlayback && (completeSessions==1 || completeSessions%10==0))
+                        Print(Name+" | "+f[0]+" | "+completeSessions+" complete | "+skipped+" skipped");
                 }
-                else if (priorDate == day) partialSession = true;
+                else
+                {
+                    partialSession = true;
+                    ActionLog(day,"Partial",0,f[2]);
+                    if (publisher != null && State==State.Realtime) publisher.Send(day.AddHours(16),"Partial",f[2],0);
+                }
+                activeDay = DateTime.MinValue;
                 return;
             }
             if (f[3] == "AsiaHigh") asiaDate = day;
             if (f[3] == "PriorClose") priorDate = day;
-            if (!armed || State != State.Realtime || !window.Includes(day)) return;
-            if (f[3] == "Gap") throw new InvalidDataException("Gap in session "+f[0]);
-            if (f[3] != "Signal") return;
-            if (asiaDate != day || priorDate != day || queuedSetup != null)
-                throw new InvalidDataException("Missing warmup or duplicate signal on "+f[0]+
-                    ". Load the previous US session and the full overnight session.");
+            if (f[3] == "Gap")
+            {
+                gapDay = day;
+                gapDetail = "Incomplete data at ET minute "+f[2];
+                if (activeDay == day || (armed && !window.FollowsPlayback && window.Includes(day) && State==State.Realtime))
+                    throw new InvalidDataException("Gap in session "+f[0]+" at ET minute "+f[2]);
+                return;
+            }
+            if ((!armed && publisher == null) || State != State.Realtime || activeDay != day || f[3]!="Signal") return;
+            if (queuedSetup != null || minuteCore != null)
+                throw new InvalidDataException("Duplicate or undelivered core signal on "+f[0]+" at ET minute "+f[2]);
+            minuteCore = f[4];
+            if (publisher != null) return;
             queuedAt = day.AddMinutes(int.Parse(f[2],Inv));
             queuedSetup = f[4];
             ActionLog(queuedAt,"Queued",double.Parse(f[5],Inv),queuedSetup);
@@ -240,8 +341,32 @@ namespace NinjaTrader.NinjaScript.Strategies
             try
             {
                 DateTime end = Times[i][0];
+                int t = end.Hour*60+end.Minute;
+                bool liveMinute = State==State.Realtime && i==1;
+                if (liveMinute)
+                {
+                    if (end <= lastMinute) throw new InvalidDataException("Repeated or reversed playback minute "+Stamp(end));
+                    lastMinute=end;
+                    if (publisher != null)
+                    {
+                        if (!Connected()) throw new InvalidOperationException("ES publisher lost Playback101.");
+                        publisher.Beat(end);
+                    }
+                    if (t>=571 && t<=960 && selectedDay!=end.Date) SelectDay(end);
+                }
+                minuteCore = null;
                 reference.Bar(i == 0,end,Opens[i][0],Highs[i][0],Lows[i][0],Closes[i][0]);
-                if (i == 1 && armed && slot != null) slot.Completed(end,Highs[i][0]);
+                if (liveMinute && publisher != null && activeDay==end.Date && t>=571 && t<=900)
+                {
+                    string setup = shorts.Minute(t,Opens[i][0],Lows[i][0],Closes[i][0],minuteCore);
+                    if (setup!=null)
+                    {
+                        publisher.Send(end,"Signal",setup,Closes[i][0]);
+                        ActionLog(end,"PublishedSignal",Closes[i][0],setup);
+                        signalsSent++;
+                    }
+                }
+                if (liveMinute && armed && slot != null) slot.Completed(end,Highs[i][0]);
             }
             catch (Exception ex) { Fail(ex.Message); ShutdownIfNeeded(); }
         }
@@ -250,6 +375,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         {
             if (fault != null) return;
             fault = message;
+            if (publisher != null) publisher.End();
             Print(Name+" | INVALID RUN | "+message);
             try { ActionLog(tickTime,"Fault",0,message); } catch (IOException) { }
         }
