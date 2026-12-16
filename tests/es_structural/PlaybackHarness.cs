@@ -129,10 +129,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         private int delayedQty;
         public double TestPrice=5000, TestBid=4999.75;
         private string bracket;
-        private void Acknowledge(string tag,string name,double limit,double stop)
+        private void Acknowledge(string tag,string name,double limit,double stop,OrderState status=OrderState.Working)
         {
             var order=new Order { Name=name, FromEntrySignal=tag, Instrument=Instrument, OrderId=name+tag };
-            OnOrderUpdate(order,limit,stop,4,0,0,OrderState.Working,clock,ErrorCode.NoError,"");
+            OnOrderUpdate(order,limit,stop,4,0,0,status,clock,ErrorCode.NoError,"");
         }
         protected void SetStopLoss(string tag,CalculationMode mode,double amount,bool simulated)
         {
@@ -193,6 +193,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                 side==OrderAction.Buy ? MarketPosition.Long : MarketPosition.Short;
             Position.Quantity = PositionAccount.Quantity = entry ? n : 0;
             if (!entry) Exits++;
+            if (side==OrderAction.BuyToCover)
+            {
+                Acknowledge(from,"Stop loss",0,TestPrice+12,OrderState.Cancelled);
+                if (name!="Profit target") Acknowledge(from,"Profit target",TestPrice-18,0,OrderState.Cancelled);
+            }
             OnExecutionUpdate(new Execution { Order=order },order.OrderId,TestPrice,n,Position.MarketPosition,order.OrderId,clock);
         }
         public void SetState(State next) { State=next; OnStateChange(); }

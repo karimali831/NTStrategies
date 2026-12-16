@@ -1,5 +1,6 @@
 @echo off
 setlocal
+set "NX_TEST_AUDIT=%~dp0..\..\tools\check_mes_structural_playback.py"
 set "SRC=%~dp0..\..\src\Strategies\NinjexEsStructuralPortfolio"
 set "COMPILER=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%COMPILER%" set "COMPILER=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"

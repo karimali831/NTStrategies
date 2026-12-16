@@ -111,7 +111,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal readonly bool Study;
         private readonly Queue<Message> queue = new Queue<Message>();
         private bool joined, started;
-        private volatile bool closed;
+        private volatile bool closed, available;
         private long heartbeat;
 
         private StructuralPipe(string symbol,string id,bool study) { Symbol=symbol; Id=id; Study=study; }
@@ -153,11 +153,16 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
         }
         internal bool Closed { get { return closed; } }
-        internal bool Empty { get { lock (queue) return queue.Count==0; } }
+        internal bool Empty { get { return !available; } }
         internal DateTime LastMinute { get { return new DateTime(System.Threading.Interlocked.Read(ref heartbeat)); } }
         internal void Beat(DateTime end)
         {
             System.Threading.Interlocked.Exchange(ref heartbeat,end.Ticks);
+            if (!available) return;
+            lock (queue)
+                if (queue.Count>0 && end>=queue.Peek().At.AddMinutes(2))
+                    throw new InvalidDataException("MES has not received "+queue.Peek().Key+
+                        ". Check matching MES Last ticks and restart the pair.");
         }
         internal void Send(DateTime at,string kind,string detail,double price)
         {
@@ -167,6 +172,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (!joined) throw new InvalidOperationException("MES is not paired. Pause and enable both before starting playback.");
                 started = true;
                 queue.Enqueue(new Message(at,kind,detail,price));
+                available=true;
             }
         }
         internal Message Read(DateTime now)
@@ -174,7 +180,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             lock (queue)
             {
                 if (queue.Count==0 || queue.Peek().At>now) return null;
-                return queue.Dequeue();
+                Message m=queue.Dequeue();
+                available=queue.Count>0;
+                return m;
             }
         }
     }

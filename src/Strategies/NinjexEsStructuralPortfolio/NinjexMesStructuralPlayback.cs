@@ -49,7 +49,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         private bool Clear()
         {
-            if (Position.MarketPosition!=MarketPosition.Flat || PositionAccount==null ||
+            if (Account==null || Position==null || Position.MarketPosition!=MarketPosition.Flat || PositionAccount==null ||
                 PositionAccount.MarketPosition!=MarketPosition.Flat) return false;
             lock (Account.Orders)
                 foreach (Order o in Account.Orders)
@@ -216,6 +216,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 if (pipe.Closed || !Gate()) throw new InvalidOperationException("Pair or Playback101 connection lost.");
                 if (trade!=null) trade.Complete(end,Highs[1][0]);
+                if (t>=575 && t<=960 && day==end.Date && end>=pipe.LastMinute.AddMinutes(3))
+                    throw new InvalidDataException("Missing ES minutes during the MES session.");
             }
             catch (Exception ex) { Fault(ex.Message); }
             StopIfNeeded();

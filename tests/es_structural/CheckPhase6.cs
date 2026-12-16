@@ -67,6 +67,9 @@ internal static class CheckPhase6
 
     static void Paired(bool expand,bool wide,bool delayed,bool target)
     {
+        string previousRoot=NinjaTrader.Core.Globals.UserDataDir;
+        string root=Path.Combine(previousRoot,Guid.NewGuid().ToString("N"));
+        NinjaTrader.Core.Globals.UserDataDir=root;
         var es=Es(true,true);
         var mes=Mes(expand);
         Start(es); Start(mes);
@@ -99,6 +102,18 @@ internal static class CheckPhase6
         Need(mes.Exits==mes.ShortOrders+mes.Buys.Count,"wrong number of MES exits");
         Need(mes.Output.Exists(v=>v.Contains("Finished | 1 complete sessions")),"incomplete MES "+string.Join(" | ",mes.Output.ToArray()));
         if (target) Need(mes.Output.Exists(v=>v.Contains("Net 344.00")),"target must use MES fills and $4 per micro");
+        NinjaTrader.Core.Globals.UserDataDir=previousRoot;
+        string audit=Environment.GetEnvironmentVariable("NX_TEST_AUDIT");
+        if (!String.IsNullOrEmpty(audit))
+        {
+            var info=new System.Diagnostics.ProcessStartInfo("python","-B \""+audit+"\" \""+Path.Combine(root,"NinjexData")+"\"");
+            info.UseShellExecute=false;
+            using (var process=System.Diagnostics.Process.Start(info))
+            {
+                process.WaitForExit();
+                Need(process.ExitCode==0,"paired CSV reconciliation failed");
+            }
+        }
     }
 
     static void Engine()
@@ -140,6 +155,8 @@ internal static class CheckPhase6
         Reject(()=>StructuralPipe.Join("MES 12-26"));
         pipe.Send(at,"Signal","AH_F",123);
         Need(paired.Read(at.AddSeconds(-1))==null && paired.Read(at).Short && paired.Empty,"lookahead or repeated message");
+        pipe.Send(at.AddMinutes(1),"Signal","Prior close",123);
+        Reject(()=>pipe.Beat(at.AddMinutes(3)));
         pipe.End();
         Need(paired.Closed,"orphan listener");
         var cal=new StructuralSample("ES 12-26");

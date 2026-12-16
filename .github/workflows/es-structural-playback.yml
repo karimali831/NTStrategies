@@ -31,9 +31,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git fetch --quiet --no-tags --no-recurse-submodules --depth=1 "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" "$env:GITHUB_SHA"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git checkout "$env:GITHUB_SHA" -- src/Strategies/NinjexEsStructuralPortfolio tests/es_structural tools/check_structural_playback.py tools/test_structural_playback.py
+          git checkout "$env:GITHUB_SHA" -- src/Strategies/NinjexEsStructuralPortfolio tests/es_structural "tools/*structural_playback.py"
       - name: Check reference engine and order state transitions
         run: .\tests\es_structural\Check-3A.cmd
         shell: cmd
       - name: Check log reconciliation
-        run: python -B -m unittest discover -s tools -p "test_structural_playback.py" -v
+        run: python -B -m unittest discover -s tools -p "test*structural_playback.py" -v
