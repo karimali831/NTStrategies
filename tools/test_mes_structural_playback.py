@@ -1,8 +1,12 @@
 """Offline review tests. Real adapter CSV pairing is also exercised by Check-3A.cmd."""
+import csv
+import io
 import unittest
+from contextlib import redirect_stdout
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from check_mes_structural_playback import calendar, publisher
+from check_mes_structural_playback import calendar, publisher, compare_proxy, report_proxy
 from review_structural_playback import simulate
 
 
@@ -74,3 +78,42 @@ class Review(unittest.TestCase):
         self.assertRaises(ValueError,self.calc)
         del self.rows[5]
         self.assertRaises(ValueError,self.calc)
+
+    def test_proxy_includes_unmatched_and_normalizes_long_timeout(self):
+        self.rows[4]['Setup']='AH_F'
+        self.rows[6]['Setup']='Prior close'
+        events = self.calc()
+        fill = dict(Key='20260929_0937', Setup='Prior close', Qty='7', Entry='5000.25',
+                    Exit='4999.75', Reason='Time', Net='-45.50')
+        result = compare_proxy(events, [fill], 'Expanded', 105)
+        self.assertEqual((1, 1, 0), (result['matched'], result['within'], result['exits']))
+        self.assertEqual(['ES only', 'Matched'], [r['Status'] for r in result['rows']])
+        self.assertEqual(-1.5, result['net_delta'])
+        self.assertEqual(33.5, result['gross_error'])
+        self.assertEqual(105 - (20 + 16 + 35), result['dd_delta'])  # prior high, short fee and long MAE
+        self.assertEqual([1, -1], [result['rows'][1][k] for k in ('EntryTicks','ExitTicks')])
+        baseline = compare_proxy(events, [fill], 'Baseline', 105)
+        self.assertEqual((1, -17.5), (len(baseline['rows']), baseline['net_delta']))
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            path = Path(tmp)/'compare.csv'
+            report_proxy(result, path)
+            with path.open(newline='') as f:
+                self.assertEqual(2, len(list(csv.DictReader(f))))
+            self.assertRaises(FileExistsError, report_proxy, result, path)
+
+    def test_proxy_changed_days_and_exits(self):
+        self.rows[14]['Setup']='OFF_F'
+        self.rows[15]['Low']=4981.75
+        events = self.calc()
+        record = dict(Key='20260929_0945', Setup='OFF_F', Qty='4', Entry='5000',
+                      Exit='5012', Reason='Stop', Net='-256')
+        result = compare_proxy(events, [record], 'Expanded', 256)
+        self.assertEqual((1, 0, 1, 1), tuple(result[k] for k in ('matched','within','exits','wins')))
+        self.assertEqual(['20260929'], result['days'])
+        self.assertEqual(-600, result['net_delta'])
+        orphan = compare_proxy([], [record], 'Expanded', 256)
+        self.assertEqual('MES only', orphan['rows'][0]['Status'])
+        self.assertRaises(ValueError, compare_proxy, events, [record, record], 'Expanded', 256)
+        with redirect_stdout(io.StringIO()) as logs:
+            report_proxy(compare_proxy([], [], 'Expanded', 0))
+        self.assertIn('no trades', logs.getvalue())

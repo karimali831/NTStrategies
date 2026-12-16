@@ -80,7 +80,71 @@ def pair_check(source, actions, days, symbol):
           [(a['TimeET'], a['Detail']) for a in lines(actions, 'Skipped')], 'ES/MES skipped dates differ')
 
 
-def validate(run, source=None, full=False, ledger=None):
+def compare_proxy(events, native, mode, native_dd):
+    """Use the union of accepted trades so a different daily lock cannot improve agreement."""
+    from structural_phase4 import metrics
+
+    included = [e for e in events if mode == 'Expanded' or e.side == 1]
+    expected = {(f'{e.day:%Y%m%d}_{e.minute//60:02d}{e.minute%60:02d}', e.setup, e.trade.Qty): e.trade
+                for e in included}
+    actual = {(r['Key'], r['Setup'], int(r['Qty'])): r for r in native}
+    check(len(expected) == len(included) and len(actual) == len(native), 'Duplicate comparison key')
+    proxy = metrics([e.trade for e in included])
+    daily = defaultdict(lambda: [0.0, 0.0])
+    detail = []
+    for key, setup, qty in sorted(expected.keys() | actual.keys()):
+        item = (key, setup, qty)
+        model, fill = expected.get(item), actual.get(item)
+        paired = model is not None and fill is not None
+        model_net = model.Net if model else 0
+        native_net = float(fill['Net']) if fill else 0
+        day = daily[key[:8]]
+        day[0] += model_net
+        day[1] += native_net
+        entry_ticks = (float(fill['Entry']) - model.Entry) * 4 if paired else None
+        exit_ticks = (float(fill['Exit']) - model.Exit) * 4 if paired else None
+        reason = 'Time' if model and model.Reason == '60m' else model.Reason if model else ''
+        detail.append(dict(
+            Key=key, Setup=setup, Qty=qty, Status='Matched' if paired else 'ES only' if model else 'MES only',
+            ESEntry=model.Entry if model else None, MESEntry=fill['Entry'] if fill else None,
+            ESExit=model.Exit if model else None, MESExit=fill['Exit'] if fill else None,
+            EntryTicks=entry_ticks, ExitTicks=exit_ticks,
+            BothWithinOneTick=paired and max(abs(entry_ticks), abs(exit_ticks)) <= 1 + 1e-7,
+            ESReason=reason, MESReason=fill['Reason'] if fill else '',
+            ChangedExit=paired and reason != fill['Reason'],
+            ESNet=model_net, MESNet=native_net, NetDelta=round(native_net-model_net, 2),
+            ChangedWin=paired and (model_net > 0) != (native_net > 0)))
+    matched = [r for r in detail if r['Status']=='Matched']
+    return dict(
+        rows=detail, matched=len(matched), within=sum(r['BothWithinOneTick'] for r in detail),
+        exits=sum(r['ChangedExit'] for r in matched), wins=sum(r['ChangedWin'] for r in matched),
+        days=[d for d, (a,b) in daily.items() if (a >= 250) != (b >= 250)],
+        net_delta=round(sum(float(r['Net']) for r in native)-proxy['Net'], 2),
+        dd_delta=round(native_dd-proxy['OpenDD'], 2),
+        gross_error=sum(abs(r['NetDelta']) for r in detail))
+
+
+def report_proxy(comparison, output=None):
+    rows = comparison['rows']
+    n = len(rows)
+    rate = f"{comparison['within']}/{n} ({comparison['within']/n:.1%})" if n else 'no trades'
+    print(f"ES proxy vs MES Playback101 | paired {comparison['matched']}/{n} | both prices within one tick {rate}")
+    print(f"MES minus proxy | net {comparison['net_delta']:+,.2f} | open DD {comparison['dd_delta']:+,.2f} | "
+          f"sum of absolute net differences {comparison['gross_error']:,.2f}")
+    print(f"Changed exit reasons {comparison['exits']} | changed win status {comparison['wins']} | "
+          f"changed $250 days {len(comparison['days'])}", *comparison['days'])
+    for r in rows:
+        if r['Status']!='Matched' or not r['BothWithinOneTick'] or r['ChangedExit'] or r['ChangedWin']:
+            print('DIFFERENCE', r['Key'], r['Setup'], r['Status'], r['ESReason'], '->', r['MESReason'],
+                  '| entry/exit ticks', r['EntryTicks'], r['ExitTicks'], '| net change', r['NetDelta'])
+    if output and rows:
+        from structural_phase4 import write
+        write(output, rows)
+        print('Trade comparison', output)
+    print('Agreement covers this sample only. A log check can pass even when the price model differs.')
+
+
+def validate(run, source=None, full=False, ledger=None, comparison=None):
     actions = read(run, 'actions')
     symbol = marker(actions, 'Contract')
     mode = marker(actions, 'Mode')
@@ -99,7 +163,8 @@ def validate(run, source=None, full=False, ledger=None):
         wanted = calendar(symbol)
         check(wanted == days, 'Study dates differ. Missing '+str(sorted(set(wanted)-set(days)))+
               ', extra '+str(sorted(set(days)-set(wanted))))
-    pair_check(source or publisher(run, actions), actions, days, symbol)
+    source = source or publisher(run, actions)
+    pair_check(source, actions, days, symbol)
     fills, orders = read(run, 'fills'), read(run, 'orders')
     keys = [r['Key'] for r in native]
     check(keys == sorted(set(keys)) == [a['Key'] for a in lines(actions,'Submit')] and
@@ -206,6 +271,14 @@ def validate(run, source=None, full=False, ledger=None):
         check(set(reference)==set(expected), 'Phase 5 identifiers differ. Missing '+str(sorted(set(reference)-set(expected)))+
               ', additional '+str(sorted(set(expected)-set(reference))))
         print('Phase 5 matching keys',len(reference),'| native minus modeled net',round(net-sum(float(r['Net']) for r in reference.values()),2))
+    if (source / 'rth.csv').is_file():
+        # Import here because the ES review also uses this module's log helpers.
+        from review_structural_playback import review
+        events = review(source, full)
+        report_proxy(compare_proxy(events, native, mode, dd), comparison)
+    else:
+        check(not comparison, 'The paired ES run needs rth.csv for --comparison.')
+        print('No paired ES rth.csv. Proxy agreement was not measured.')
     return len(native), net, dd
 
 
@@ -213,6 +286,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('path',type=Path,help='NinjexData, MES parent or exact MES run directory')
     p.add_argument('--es',type=Path,help='ES publisher run directory if folders were moved')
+    p.add_argument('--comparison',type=Path,help='new trade-by-trade ES vs MES CSV, no overwrite')
     p.add_argument('--ledger',type=Path,help='optional Phase 5 Trades CSV, used offline only')
     p.add_argument('--full',action='store_true',help='require every Phase 5 study day for this expiry')
     p.add_argument('--inspect',action='store_true',help='show progress without certifying a run')
@@ -226,7 +300,7 @@ def main():
             if events:
                 print('Last',events[-1])
             return
-        validate(run,args.es,args.full,args.ledger)
+        validate(run,args.es,args.full,args.ledger,args.comparison)
         print('PASS | paired log reconciliation. Actual market fills and future risk are outside this check.')
     except (OSError,ValueError,KeyError,TypeError,IndexError,csv.Error) as exc:
         sys.exit('REVIEW | '+str(exc))

@@ -1,17 +1,40 @@
 # Phase 6 · Long ES and MES playback
 
-The goal is to measure execution and coverage before changing any entry, size or exit. Use one pair of dated contracts at a time. Leave automatic rollover off during a run. A new pair gets fresh logs.
+The goal is to measure execution and coverage before changing any entry, size or exit. Use the ES-only procedure for the long study and a short paired run to measure MES execution differences. Leave automatic rollover off. Each dated contract gets a fresh recording.
 
-## Start with ES 12-26 and MES 12-26
+## Long study with ES data only
 
-Run the expanded portfolio first. It already contains the seven-MES core. For a separate execution control, rerun the identical dates with **Include four MES shorts** off. The two variants must run separately.
+One pass per ES expiry produces both model portfolios. Start with ES 12-26. Use Historical playback for historical ticks, a flat Playback101 account, and disconnect Relay. Compile the current strategies using F5 after updating master.
+
+1. Rewind to **14 September 2026 at 00:00 Eastern** and pause. Set the end to **13 November 2026**. Use ES 12-26, **5 Minute Last**, **On bar close**, **CME US Index Futures ETH**, Eastern platform time and unmerged contracts. Load prior history when available.
+2. Select **NinjexEsStructuralPlayback** and **PlaybackDates**. Set **Match Phase 5 dates** on for the study schedule below. Leave **Publish signals to MES** and **Enable Playback101 orders** both **off**. Enable the strategy itself. No MES chart or order is required.
+3. Look for **Capturing ES for Phase 5 comparison**, then the first completed session on 15 September. The 14th supplies the previous close. Pause after **16:05 Eastern** on the last date, disable the strategy while connected and confirm **Captured**. Retain the entire run folder including actions.csv and rth.csv. If the run is incomplete, correct coverage before using it.
+4. Verify with the ES review command below using **--full**. Check for 41 sessions, 19 core trades and 23 combined. Then repeat once per remaining expiry using the schedule. Use separate runs with **Match Phase 5 dates** off for new data.
+
+For the old one-contract ES execution control, leave publishing off and enable ES orders. The old ES position still uses a one-half trail and its original $30 round-trip allowance. Its native.csv and the v1 reference trades are separate from Phase 5. A PlaybackDates run also supplies the ES comparison minutes. The Phase 3 presets retain their own strict coverage requirements.
+
+## Trading Analytics in Ninjex
+
+In **Trading Analytics → Open ES replay**, select the completed rth.csv. Use **Add ES files** for other dated contracts. Keep each run folder intact for the log checker. The browser checks complete minutes and date overlaps. Only the offline review with **--full** checks finalization and missing study days. The browser works locally and clears these files on close or refresh. No new NinjaTrader executions appear in the broker trade export.
+
+- For an immediate reference, open ES-Structural-Phase-5-Trades.csv by itself. This file only has accepted trades on trading days. Close it before opening the new recordings.
+- **MES · 7 long / 4 short** at **$4 per micro round trip** is the study setting. The full comparison shows the core and expanded portfolios together before filters. For the detailed summary and plan, use Longs alone for the core and both switches for the expansion. Keep the trade cap at maximum and use the full time and date range.
+- The original ES sample reconstructed at MES size gives 384 core trades, $46,429.25 net and $4,387.25 open drawdown. The expansion gives 518 trades, $54,545.25 net and $4,477.75 open drawdown. The $250 day count is a diagnostic. Eligibility also depends on the chosen plan.
+- On ordinary saved ES or MES imports use **Contracts** for fixed 1–10 MES or the split option. That simply reprices the original trades. It cannot add new setups or change an exit. Imported fees are replaced once. For merged partials, scaled excursions only approximate the position path.
+- Extra cost options charge one adverse tick in total or one on each side. The tick value is $1.25 per micro. Accepted trades and the original loss lock stay fixed. A real fill change can also change later decisions. The [CME comparison](https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html) lists the contract multipliers.
+
+## Short execution check with ES 12-26 and MES 12-26
+
+Use **16 October 2026 at 00:00 ET** through **28 October after 16:05 ET** on both instruments. This is a compact sample with four longs, two shorts, time exits, trails and a short target. The first expected fill is 19 October at 11:30 ET. The ES model for those six trades was $1,288.50 net with $927.50 open drawdown. These figures are comparisons for this window, never guarantees for MES. The 16th can be included as a no-trade day if its history is complete. Leave **--full** off for a short run.
+
+Run the expanded portfolio first. It includes the seven-MES core. Only a separate native core-only execution control would need a second pass with **Include four MES shorts** off.
 
 1. With the old strategies disabled, update the master checkout and compile in the NinjaScript Editor with **F5**. Use the existing strategy directory link. All six C# files in this directory belong together. Remove any duplicate manual copies from the NinjaScript compilation tree. Keep the test harness outside that tree.
 2. Use a flat **Playback101** account, no pending orders, Relay disconnected and no other order-generating scripts. The new strategy only sends simulated orders when explicitly armed on Playback101. The long position has **no initial stop**. There is no funded-account drawdown protection in this experiment.
 3. Confirm tick coverage on **both** dated instruments. In the [Playback control](https://ninjatrader.com/support/helpGuides/nt8/playback.htm), use **Historical** for historical tick files, as in the previous runs. Use **Market Replay** only for actual replay recordings on both instruments. Keep the source fixed across comparisons. Log which source you used. Historical playback may simulate the bid and ask when quotes are absent.
-4. Set the start to **14 September 2026 at 00:00 ET** and end to **13 November 2026**. Rewind once and pause before enabling. Put both charts in the same NinjaTrader process. Use **5 Minute Last**, **On bar close**, **CME US Index Futures ETH**, Eastern platform time, unmerged individual contracts and **Wait until flat**. Give both charts a few days of preloaded history if available. Do not enable Tick Replay as a substitute for Playback.
+4. Set the short window above, or use the full contract schedule for an extended paired check. Rewind once and pause before enabling. Put both charts in the same NinjaTrader process. Use **5 Minute Last**, **On bar close**, **CME US Index Futures ETH**, Eastern platform time, unmerged individual contracts and **Wait until flat**. Give both charts a few days of preloaded history if available. Do not enable Tick Replay as a substitute for Playback.
 5. Enable the ES strategy first and wait for **Publishing ES 12-26 to MES 12-26**. Then enable the MES strategy and confirm **Paired ES 12-26 -> MES 12-26** in NinjaScript Output. The strategy's main Enabled checkbox must be on for each chart. The ES order switch stays off.
-6. Play through 16 September at moderate speed. Look for the first completed day on the 15th, then the first long signal at **09:35 ET on the 16th**. Verify an MES execution. Continue the same run at a higher speed if the two charts stay synchronized. First expected short is **29 September at 09:35 ET**. A faster replay can expose stale messages. A rejected setup, missing feed or stale handoff is a failed validation. Keep the logs and restart both charts at a slower speed after correcting the cause.
+6. Start at moderate speed. Verify the first MES execution. Continue at a higher speed if the two charts stay synchronized. For the short window, look for shorts on 27 and 28 October. For the full expiry, look for the first long on 16 September at 09:35 ET and first short on 29 September at 09:35 ET. A faster replay can expose stale messages. A rejected setup, missing feed or stale handoff is a failed validation. Keep the logs and restart both charts at a slower speed after correcting the cause.
 7. Pause after **16:05 ET** on the last day. Confirm flat, no working orders and the session recorded. **Disable MES first, then ES**, while still connected. Expect **Finished** on MES and **Published** on ES. Copy both run folders before disconnecting. Avoid dragging the slider, reloading a chart or switching a template mid-run.
 
 | Setting | ES chart | MES chart |
@@ -23,13 +46,7 @@ Run the expanded portfolio first. It already contains the seven-MES core. For a 
 | Enable Playback101 orders | **Off** | **On** |
 | Include four MES shorts | — | On for expanded, off for baseline |
 
-The December sample contains **41 complete sessions, 19 longs and 4 shorts**. These are reconciliation targets, never order instructions. The 14th supplies the close for the 15th. The sample also omits 12 October and 5–6 November. The final eligible day has no expected trade. Let the last session finish even if the last entry occurs sooner.
-
-## If only ES ticks are available
-
-Use just the ES chart with PlaybackDates and Match Phase 5 dates checked. Leave **both** Publish signals to MES and Enable Playback101 orders **off**. Use Playback101 and enable the strategy. Check for **Capturing ES for Phase 5 comparison** and, at shutdown, **Captured**. The review tool below calculates both portfolios from the recorded ES bars. This is a price proxy with modeled costs. It cannot validate MES fills.
-
-For the old one-contract ES execution control, leave publishing off and enable ES orders. The old ES position still uses a one-half trail and its original $30 round-trip allowance. Its native.csv and the v1 reference trades are separate from Phase 5. A PlaybackDates run also supplies the ES comparison minutes. The Phase 3 presets retain their own strict coverage requirements.
+The full December contract sample contains **41 complete sessions, 19 longs and 4 shorts**. These are reconciliation targets, never order instructions. The 14th supplies the close for the 15th. The sample also omits 12 October and 5–6 November. The final eligible day has no expected trade. Let the last session finish even if the last entry occurs sooner.
 
 ## What changed on the first day
 
@@ -39,7 +56,7 @@ PlaybackDates excludes sessions with a missing previous US close, incomplete ove
 
 ## Run schedule
 
-Use the same expiry on both charts. Start at 00:00 ET on the warm-up date, pause after 16:05 ET on the last date. Select Match Phase 5 dates. Confirm the previous session on the same instrument is available even before rollover. For June 2026's transition to September, the prior reference on 19 June ends at 13:00 ET in the study.
+For paired tests use the same expiry on both charts. Start at 00:00 ET on the warm-up date, pause after 16:05 ET on the last date. Select Match Phase 5 dates. Confirm the previous session on the same instrument is available even before rollover. For June 2026's transition to September, the prior reference on 19 June ends at 13:00 ET in the study.
 
 | Expiry | Warm-up | First scored | Last scored | Days | Old ES | Core | Shorts | Expanded |
 |---|---|---|---|---:|---:|---:|---:|---:|
@@ -75,11 +92,22 @@ $data = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'NinjaTrader 8\N
 python -B .\tools\check_mes_structural_playback.py $data --inspect
 ```
 
-After disabling both strategies, check the pair, then compare ES prices at the same sizes. For an ES-only capture run just the second command. Omit --full for a short test or non-study run.
+After disabling the strategy or pair, run the command for that test. Each command selects the latest run for its instrument. Replace $data with the exact run directory to check an older run.
+
+```powershell
+# Full expiry, ES only
+python -B .\tools\review_structural_playback.py $data --full
+
+# Short paired test, optional new detail CSV in the current directory
+python -B .\tools\check_mes_structural_playback.py $data --comparison .\MES-October-check.csv
+```
+
+The pair checker reads the ES publisher identified by the MES log. With rth.csv present it also compares the same dates, expiry and mode at $4 per micro. It matches by ES signal time, setup and size. The denominator includes all accepted trades on either side. Both entry and exit averages must each be within one tick. Price differences in the CSV are MES minus ES in ticks. Positive drawdown differences indicate more risk on MES. Check exit changes, changed winners, days crossing $250 and the sum of absolute net differences for offsetting errors. A PASS confirms log integrity only. Six trades cannot establish a long-run match rate.
+
+The comparison file must have a new name. Omit **--comparison** for console output only. For a full paired test, use the following command.
 
 ```powershell
 python -B .\tools\check_mes_structural_playback.py $data --full
-python -B .\tools\review_structural_playback.py $data --full
 ```
 
 For a moved MES run, supply its exact folder and **--es** followed by the matching ES folder. Optionally supply **--ledger** followed by the Phase 5 Trades CSV path to compare accepted setup keys and total net. The ES review supports **--out** and a fresh output CSV path. These are offline tools. Neither strategy reads the ledger. Compare the same dates and expiry before interpreting any fill differences. A one-tick price change can still change a stop, exit time or daily lock.
