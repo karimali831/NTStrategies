@@ -1,6 +1,6 @@
 # ES structural portfolio
 
-Use `NinjexEsStructuralPortfolio` for the frozen 1.0.0 reference. It writes simulated trades and never sends orders. The separate `NinjexEsStructuralPlayback` strategy runs one of two fixed NinjaTrader 8 execution tests for **Playback101 only**. Its order switch defaults to off.
+Use `NinjexEsStructuralPortfolio` for the frozen 1.0.0 reference. It writes simulated trades and never sends orders. Use **NinjexEsStructuralPlayback** on any dated quarterly ES chart with **Playback101 only**. New instances follow the Playback dates by default. The order switch defaults to off.
 
 **There is no initial stop.** A completed minute must establish at least 20 ES points of favourable movement from the fill before the first protective order can be requested. The stop locks in half the peak gain, rounded down to a whole tick. Before activation a long can remain unprotected until the one-hour deadline. The test does not enforce an account drawdown limit.
 
@@ -18,18 +18,23 @@ python -B -m unittest discover -s tools -p "test_structural_playback.py" -v
 
 ## Select the playback window
 
-Use a separate Playback connection with a flat **Playback101** account, no working orders, Relay disconnected and no other strategy on that account. Use **ES 06-25** unmerged, 5 Minute Last, US Eastern platform time, CME US Index Futures ETH, On bar close and Wait until flat. Use the same Playback data source as your original pilot. Historical tick data works with the [Playback connection](https://ninjatrader.com/support/helpGuides/nt8/playback.htm). Historical chart processing alone produces no native fills. Bid/ask prices can be simulated in Historical mode.
+Use an unmerged ES contract with March, June, September or December expiry. The strategy reads the expiry from the chart. It checks the ES tick and point values, 5 Minute Last, On bar close, CME US Index Futures ETH and US Eastern platform time. Use a flat **Playback101** account with no working orders, Relay disconnected and no other strategy placing orders on that account. Leave Start behavior at Wait until flat.
 
-| Phase | Phase 3B checkbox | Start Playback at 00:00 ET for warm-up | Scored US sessions | Stop after |
+1. Pull the update, disable the strategy and compile with F5. Reopen the strategy settings. The **Playback window** dropdown replaces the old Phase 3B checkbox. Check the dropdown when reusing a saved template.
+2. Pick the contract and dates in Playback, rewind once and pause. Use the same [Playback data source](https://ninjatrader.com/support/helpGuides/nt8/playback.htm) as in the original test for comparisons. Historical chart preload supplies context only. Ensure the chart contains the prior US afternoon and complete overnight session.
+3. Choose **PlaybackDates** for any period. This allows orders on eligible sessions while playback is running, including any extra warm-up days that you play through. The other choices filter signals to the dates below. They never switch the chart instrument. Select the listed contract to reproduce a benchmark.
+4. Select **Enable Playback101 orders** and the separate **Enabled** checkbox. Check **New → NinjaScript Output** for the window, actual expiry, run directory and **Armed only on Playback101**. A shadow run writes logs without sending orders.
+5. Continue without seeking, reloading or switching accounts. After 16:05 ET on the last test day, check that Playback101 is flat with no working orders. Disable the strategy **before copying the folder** so the final status is recorded. For another expiry, start a new instance on that chart.
+
+| Playback window | Benchmark chart | Playback start at 00:00 ET | Scored sessions in 2025 | First expected entry key |
 |---|---|---|---|---|
-| 3A pilot | Off (default) | 31 March 2025 | 1–2 April | 2 April at 16:05 ET |
-| 3B extended | On | 18 March 2025 | 19 March–11 April | 11 April at 16:05 ET |
+| Phase3A | ES 06-25 | 31 March | 1–2 April | `20250401_1055` |
+| Phase3B | ES 06-25 | 18 March | 19 March–11 April | `20250319_0935` |
+| Phase3C | ES 03-25 | 27 February | 28 February–12 March | `20250228_1005` |
 
-1. Pull the updated repository and compile with F5 while strategies are disabled. Set the Playback dates and rewind once, then pause. Use the ES 06-25 chart only. Disable the ES 12-26 instance. A current build shows **Phase 3B (19 Mar - 11 Apr 2025)** under **Playback test**.
-2. Choose **NinjexEsStructuralPlayback**. For 3B tick **Phase 3B (19 Mar - 11 Apr 2025)** and **Enable Playback101 orders**, then tick the separate **Enabled** checkbox. The Playback date controls alone cannot change the strategy window. Both strategy options default to off.
-3. Open **New → NinjaScript Output**. Before a long run, look for the selected phase and new folder path, then **3B | Armed only on Playback101**. All seven CSV headers should exist now. If these are missing, or the message says **Shadow only** or **NOT STARTED**, pause and check Output and the Control Center Log. The 18 March afternoon and overnight session must load for the first signal.
-4. Start Playback. The first 3B reference signal is **19 March at 09:35 ET**. Look for **First Playback101 fill | 20250319_0935** and a Buy in fills.csv. The first reference exit is at 10:35 ET. Stop and check the logs if the first entry is missing. The reference is a diagnostic, never a source of orders.
-5. Continue without seeking, reloading or switching accounts. When past the final 16:05 ET checkpoint, verify flat with no working orders and disable the strategy to close the files. A successful 3B run ends with **Finished | 18/18 complete sessions | 11/11 simulated trades**. A fault, interruption, partial session or missing fill invalidates the comparison. Keep the entire run.
+For Phase3C look for `3C | First Playback101 fill | 20250228_1005` on 28 February at 10:05 ET. On shutdown expect `3C | Finished | 9/9 complete sessions | 9/9 simulated trades`. The 7 March prior-close signal at 10:17 ET is blocked by the 09:50 Asia high trade.
+
+**PlaybackDates** reports observed complete playback sessions and actual closed trades, including days with no signals. Historical preload stays in the reference CSVs but is excluded from this count. An interrupted session, a fault or an unmatched trade count requires review. Each preset also checks its benchmark session and trade totals at shutdown. Those totals never drive entries.
 
 ## Find a run
 
@@ -37,10 +42,10 @@ Use the path printed at startup if your NinjaTrader user data location differs. 
 
 | Run | Directory under NinjexData | CSVs |
 |---|---|---|
-| Order-free reference | `NinjexEsStructuralPortfolio\1.0.0\ES_06-25\<run>` | sessions, events, trades |
-| Playback | `NinjexEsStructuralPlayback\3A\ES_06-25\<run>` or `NinjexEsStructuralPlayback\3B\ES_06-25\<run>` | sessions, events, trades, actions, orders, fills, native |
+| Order-free reference | `NinjexEsStructuralPortfolio\1.0.0\<chart-expiry>\<run>` | sessions, events, trades |
+| Playback | `NinjexEsStructuralPlayback\<window>\<chart-expiry>\<run>` | sessions, events, trades, actions, orders, fills, native |
 
-From the repository root in PowerShell, inspect the latest run across both phases without modifying it. Check that the printed run timestamp is new. Older versions always wrote to 3A, even if the Playback dates were wider. Their virtual trade log can span the longer period, but simulated executions outside the two pilot dates cannot be recovered from it.
+For example, Phase3C on the March chart writes to `NinjexEsStructuralPlayback\3C\ES_03-25\<run>`. From the repository root in PowerShell, inspect the newest run across expiries. Add `--phase 3C` to inspect only the newest 3C run.
 
 ```powershell
 $data = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'NinjaTrader 8\NinjexData'
@@ -50,17 +55,18 @@ python -B .\tools\check_structural_playback.py $playback --inspect
 
 ## Compare executions
 
-Use the separate order-free reference covering the same dates. The original verified 19 March–11 April reference works for both windows. Replace each placeholder with its own directory name. For the pilot use 3A in both places.
+Use a separate order-free reference for the same chart expiry and dates. The original March–April ES 06-25 reference covers 3A and 3B. For 3C use ES 03-25. Replace the run names in this example. For an unrestricted run, use PlaybackDates in both places and the appropriate expiry in both paths.
 
 ```powershell
-$reference = Join-Path $data 'NinjexEsStructuralPortfolio\1.0.0\ES_06-25\<reference-run>'
-$run = Join-Path $playback '3B\ES_06-25\<playback-run>'
-python -B .\tools\check_structural_playback.py $run --reference $reference --phase 3B
+$reference = Join-Path $data 'NinjexEsStructuralPortfolio\1.0.0\ES_03-25\<reference-run>'
+$run = Join-Path $playback '3C\ES_03-25\<playback-run>'
+python -B .\tools\check_structural_playback.py $run --reference $reference --phase 3C
 ```
 
 | Phase | Complete sessions | Signals accepted | Blocked overlaps | One-contract executions |
 |---|---:|---:|---:|---:|
 | 3A | 2 | 2 | 1 | 4 |
 | 3B | 18 | 11 | 1 | 22 |
+| 3C | 9 | 9 | 1 | 18 |
 
 The checker separates stop instructions by signal, including both 11 April trades. It checks order states, timestamps and fill prices using a fixed $30 round-trip allowance. Keep runs with fill differences for review. Passing only verifies this simulation, with no assurance about live fills or drawdown compliance.

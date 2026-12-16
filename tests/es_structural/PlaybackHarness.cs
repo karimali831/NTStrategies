@@ -8,6 +8,7 @@ using NinjaTrader.Cbi;
 using NinjaTrader.Data;
 using NinjaTrader.NinjaScript;
 using NinjaTrader.NinjaScript.Strategies;
+using Period = Ninjex.ESResearch.PlaybackPeriod;
 
 namespace System.ComponentModel.DataAnnotations
 {
@@ -56,7 +57,7 @@ namespace NinjaTrader.Cbi
         public List<Order> Orders = new List<Order>();
     }
     public class Position { public MarketPosition MarketPosition; public int Quantity; }
-    public class MasterInstrument { public double PointValue = 50; }
+    public class MasterInstrument { public string Name = "ES"; public double PointValue = 50; }
     public class Instrument
     {
         public string FullName = "ES 06-25";
@@ -162,8 +163,10 @@ internal static class PlaybackHarness
     {
         var s=new NinjexEsStructuralPlayback();
         s.SetState(State.SetDefaults);
-        Need(!s.EnablePlaybackOrders && !s.UsePhase3B,"Unsafe defaults");
+        Need(!s.EnablePlaybackOrders && s.PlaybackWindow==Period.PlaybackDates,"Unsafe defaults");
+        // Existing saved checkbox settings must continue to select their original ranges.
         s.UsePhase3B=full;
+        Need(s.PlaybackWindow==(full ? Period.Phase3B : Period.Phase3A),"Legacy checkbox");
         s.EnablePlaybackOrders=optIn;
         s.Account.Name=account;
         s.SetState(State.Configure);
@@ -199,6 +202,84 @@ internal static class PlaybackHarness
         Directory.Delete(run,true);
     }
 
+    private static void Session(NinjexEsStructuralPlayback s,DateTime d,int cutoff,int signal)
+    {
+        for (int m=-355;m<=cutoff;m+=5) s.Bar(d.AddMinutes(m),true,5010);
+        for (int m=cutoff+1;m<=960;m++) s.Bar(d.AddMinutes(m),false,m==signal ? 5011 : 5001);
+    }
+
+    private static void ChartExpiry(string contract,bool stress)
+    {
+        var s=new NinjexEsStructuralPlayback();
+        s.SetState(State.SetDefaults);
+        if (stress)
+        {
+            s.PlaybackWindow=Period.Phase3C;
+            s.UsePhase3B=true;
+            Need(s.PlaybackWindow==Period.Phase3C,"Explicit window was overwritten");
+        }
+        s.EnablePlaybackOrders=true;
+        s.Instrument.FullName=contract;
+        // An order in the former hard-coded expiry must not block this chart.
+        s.Account.Orders.Add(new Order { Instrument=new Instrument(), OrderState=OrderState.Working });
+        s.SetState(State.Configure);
+        s.SetState(State.DataLoaded);
+        string phase=stress ? "3C" : "PlaybackDates";
+        string parent=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData",s.Name,phase,contract.Replace(' ','_'));
+        string run=Directory.GetDirectories(parent)[0];
+        s.SetState(State.Historical);
+        DateTime warm=stress ? new DateTime(2025,2,26) : new DateTime(2026,8,3);
+        s.Bar(warm.AddDays(-1).AddMinutes(959),false,5001);
+        Session(s,warm,180,605);
+        Need(s.Buys.Count==0,"Order during chart preload");
+        s.SetState(State.Realtime);
+        if (stress)
+        {
+            for (DateTime d=warm.AddDays(1); d<=new DateTime(2025,3,13); d=d.AddDays(1))
+            {
+                if (d.DayOfWeek==DayOfWeek.Saturday || d.DayOfWeek==DayOfWeek.Sunday) continue;
+                Session(s,d,d<new DateTime(2025,3,9) ? 180 : 240,605);
+            }
+            Need(s.Buys.Count==9 && s.Buys[0]==new DateTime(2025,2,28,10,5,0)
+                && s.Buys[8]==new DateTime(2025,3,12,10,5,0),"3C dates");
+        }
+        else
+        {
+            Session(s,warm.AddDays(1),180,0);
+            Session(s,warm.AddDays(2),180,605);
+            Need(s.Buys.Count==1 && s.Buys[0]==warm.AddDays(2).AddMinutes(605),"Non-preset dates");
+        }
+        s.SetState(State.Terminated);
+        string[] actions=File.ReadAllLines(Path.Combine(run,"actions.csv"));
+        Need(actions[2].EndsWith(",Contract,,0,"+contract),"Contract marker");
+        string last=actions[actions.Length-1];
+        Need(last.Contains(",Finished,") && last.EndsWith(stress ?
+            "9/9 complete sessions | 9/9 simulated trades" : "2 complete sessions | 1 simulated trade"),"Coverage "+last);
+        if (!stress) Need(Array.FindAll(actions,x=>x.Contains(",Session,")).Length==2,"Preload counted");
+        foreach (string file in new string[] {"sessions","trades","events"})
+        {
+            string[] rows=File.ReadAllLines(Path.Combine(run,file+".csv"));
+            Need(rows.Length>1,"Empty "+file);
+            for (int i=1;i<rows.Length;i++) Need(rows[i].Split(',')[1]==contract,"Wrong contract in "+file);
+        }
+        Directory.Delete(run,true);
+    }
+
+    private static void Reject(string name,double tick,double point,int minutes)
+    {
+        var s=new NinjexEsStructuralPlayback();
+        s.SetState(State.SetDefaults);
+        s.EnablePlaybackOrders=true;
+        s.Instrument.FullName=name;
+        s.Instrument.MasterInstrument.PointValue=point;
+        s.TickSize=tick;
+        s.BarsPeriod.Value=minutes;
+        s.SetState(State.Configure);
+        try { s.SetState(State.DataLoaded); }
+        catch (InvalidOperationException) { Need(s.Buys.Count==0,"Unexpected buy"); return; }
+        throw new InvalidDataException("Accepted wrong instrument or chart "+name);
+    }
+
     internal static void Run()
     {
         var temp=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"nx-test-"+Guid.NewGuid().ToString("N")));
@@ -210,6 +291,16 @@ internal static class PlaybackHarness
             Test(true,false,"Playback101",true,0);
             Test(true,true,"WrongAccount",true,0);
             Test(true,true,"Playback101",false,0);
+            ChartExpiry("ES 03-25",true);
+            ChartExpiry("ES 09-26",false);
+            ChartExpiry("ES 12-26",false);
+            Reject("MES 03-25",.25,5,5);
+            Reject("NQ 03-25",.25,50,5);
+            Reject("ES ##-##",.25,50,5);
+            Reject("ES 02-25",.25,50,5);
+            Reject("ES 03-25",.5,50,5);
+            Reject("ES 03-25",.25,5,5);
+            Reject("ES 03-25",.25,50,1);
             Console.WriteLine("PASS  Adapter paths, startup files, entry gates and simulated session counts with test doubles");
         }
         finally { temp.Delete(true); }

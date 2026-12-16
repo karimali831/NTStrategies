@@ -3,16 +3,17 @@ using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.IO;
+using System.Text.RegularExpressions;
 using NinjaTrader.Cbi;
 using NinjaTrader.Data;
 
 namespace NinjaTrader.NinjaScript.Strategies
 {
-    // Phases 3A and 3B share the same isolated Playback101 adapter and frozen 1.0.0 engine.
+    // One chart expiry per run, isolated on Playback101. The reference engine is frozen.
     public class NinjexEsStructuralPlayback : Strategy
     {
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
-        private const string Symbol = "ES 06-25";
+        private string contract;
         private readonly Dictionary<string,StreamWriter> files = new Dictionary<string,StreamWriter>();
         private StructuralReplay reference;
         private StructuralPlaybackWindow window;
@@ -20,16 +21,36 @@ namespace NinjaTrader.NinjaScript.Strategies
         private Order workingStop;
         private DateTime queuedAt, asiaDate, priorDate, tickTime;
         private string queuedSetup, fault;
-        private bool armed, stopping;
-        private int completed, completeSessions;
+        private bool armed, stopping, partialSession;
+        private int completed, completeSessions, referenceTrades;
+        private Ninjex.ESResearch.PlaybackPeriod playbackWindow;
+        private bool windowSpecified;
 
         [NinjaScriptProperty]
         [Display(Name="Enable Playback101 orders", GroupName="Playback test", Order=1)]
         public bool EnablePlaybackOrders { get; set; }
 
         [NinjaScriptProperty]
-        [Display(Name="Phase 3B (19 Mar - 11 Apr 2025)", GroupName="Playback test", Order=2)]
-        public bool UsePhase3B { get; set; }
+        [Display(Name="Playback window", GroupName="Playback test", Order=2)]
+        public Ninjex.ESResearch.PlaybackPeriod PlaybackWindow
+        {
+            get { return playbackWindow; }
+            set { playbackWindow = value; windowSpecified = true; }
+        }
+
+        // Read the old checkbox from saved templates without silently widening their dates.
+        // New templates store only PlaybackWindow. An explicit window always takes precedence.
+        [System.ComponentModel.Browsable(false)]
+        public bool UsePhase3B
+        {
+            get { return PlaybackWindow == Ninjex.ESResearch.PlaybackPeriod.Phase3B; }
+            set
+            {
+                if (!windowSpecified)
+                    playbackWindow = value ? Ninjex.ESResearch.PlaybackPeriod.Phase3B : Ninjex.ESResearch.PlaybackPeriod.Phase3A;
+            }
+        }
+        public bool ShouldSerializeUsePhase3B() { return false; }
 
         private bool IsPlayback()
         {
@@ -40,7 +61,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                  (Account.Connection.Options != null && (Account.Connection.Options.Name == "Playback Connection" ||
                   Account.Connection.Options.Name == "Playback"))) &&
                 Account.Connection.Status == ConnectionStatus.Connected &&
-                Instrument.FullName == Symbol && SetOrderQuantity == SetOrderQuantity.Strategy &&
+                contract != null && Instrument.FullName == contract && SetOrderQuantity == SetOrderQuantity.Strategy &&
                 StartBehavior == StartBehavior.WaitUntilFlat && !IsExitOnSessionCloseStrategy;
         }
 
@@ -49,10 +70,11 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (State == State.SetDefaults)
             {
                 Name = "NinjexEsStructuralPlayback";
-                Description = "3A or 3B | ES 06-25 Playback101 only. No initial stop. No live or historical orders.";
+                Description = "Any quarterly ES chart on Playback101. Use playback dates or a test preset. No initial stop.";
                 Calculate = Calculate.OnBarClose;
                 EnablePlaybackOrders = false;
-                UsePhase3B = false;
+                playbackWindow = Ninjex.ESResearch.PlaybackPeriod.PlaybackDates;
+                windowSpecified = false;
                 SetOrderQuantity = SetOrderQuantity.Strategy;
                 EntriesPerDirection = 1;
                 EntryHandling = EntryHandling.AllEntries;
@@ -74,20 +96,23 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             else if (State == State.DataLoaded)
             {
-                window = new StructuralPlaybackWindow(UsePhase3B);
+                window = new StructuralPlaybackWindow(PlaybackWindow);
                 try
                 {
-                    if (Instrument.FullName != Symbol || TickSize != .25 || Instrument.MasterInstrument.PointValue != 50 ||
-                        Calculate != Calculate.OnBarClose || BarsPeriod.BarsPeriodType != BarsPeriodType.Minute ||
+                    contract = Instrument.FullName;
+                    if (!Regex.IsMatch(contract ?? "",@"\AES (03|06|09|12)-[0-9]{2}\z") ||
+                        Instrument.MasterInstrument.Name != "ES" || TickSize != .25 || Instrument.MasterInstrument.PointValue != 50)
+                        throw new InvalidOperationException("Select a dated quarterly ES contract. Selected instrument is "+contract+".");
+                    if (Calculate != Calculate.OnBarClose || BarsPeriod.BarsPeriodType != BarsPeriodType.Minute ||
                         BarsPeriod.Value != 5 || BarsPeriod.MarketDataType != MarketDataType.Last)
-                        throw new InvalidOperationException("Use ES 06-25, 5 Minute Last, On bar close.");
+                        throw new InvalidOperationException("Use 5 Minute Last and On bar close.");
                     string zone = NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo.Id;
                     if (zone != "Eastern Standard Time" && zone != "America/New_York" && zone != "US/Eastern")
                         throw new InvalidOperationException("Use US Eastern platform time.");
                     foreach (var series in BarsArray)
                         if (series.TradingHours.Name != "CME US Index Futures ETH")
                             throw new InvalidOperationException("Use CME US Index Futures ETH.");
-                    string path = Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData",Name,window.Id,"ES_06-25",
+                    string path = Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData",Name,window.Id,contract.Replace(' ','_'),
                         DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",Inv)+"_"+Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(path);
                     Open(path,"sessions",StructuralReplay.Days);
@@ -97,10 +122,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Open(path,"orders","TimeET,Name,OrderId,State,Qty,Filled,Avg,Stop,Error,Comment");
                     Open(path,"fills","TimeET,Name,ExecutionId,OrderId,Side,Qty,Price");
                     Open(path,"native","Key,Setup,SignalET,EntryET,Entry,ExitET,Exit,Reason,Gross,Net30,High,Low,Within,Marks");
-                    reference = new StructuralReplay(Symbol,ReferenceLine,null);
+                    reference = new StructuralReplay(contract,ReferenceLine,null);
                     ActionLog(DateTime.MinValue,"Window",0,window.Id);
-                    Print(Name+" | "+window.Id+" | "+window.First.ToString("yyyy-MM-dd",Inv)+" to "+
-                        window.Last.ToString("yyyy-MM-dd",Inv)+" ET | "+path);
+                    ActionLog(DateTime.MinValue,"Contract",0,contract);
+                    string range = window.FollowsPlayback ? "Playback dates" :
+                        window.First.ToString("yyyy-MM-dd",Inv)+" to "+window.Last.ToString("yyyy-MM-dd",Inv)+" ET";
+                    Print(Name+" | "+window.Id+" | "+contract+" | "+range+" | "+path);
                 }
                 catch (Exception ex)
                 {
@@ -128,12 +155,13 @@ namespace NinjaTrader.NinjaScript.Strategies
                 try
                 {
                     if (reference != null) reference.Finish();
-                    bool ok = wasArmed && slot == null && queuedSetup == null && fault == null &&
-                        window.HasCoverage(completeSessions,completed);
+                    bool ok = wasArmed && slot == null && queuedSetup == null && fault == null && !partialSession &&
+                        window.HasCoverage(completeSessions,completed,referenceTrades);
                     string status = ok ? "Finished" : "Incomplete";
-                    string summary = completeSessions+"/"+window.Sessions+" complete sessions | "+
-                        completed+"/"+window.Trades+" simulated trades";
+                    string summary = window.Summary(completeSessions,completed);
                     if (!wasArmed) summary += " | Orders were not armed";
+                    if (partialSession) summary += " | Partial session";
+                    if (completed != referenceTrades) summary += " | Completed sessions expected "+referenceTrades+" trades";
                     if (fault != null || slot != null || queuedSetup != null)
                         summary += " | "+(fault ?? (slot == null ? queuedSetup : slot.State.ToString()));
                     ActionLog(tickTime,status,completed,summary);
@@ -179,7 +207,17 @@ namespace NinjaTrader.NinjaScript.Strategies
             DateTime day = DateTime.ParseExact(f[0],"yyyy-MM-dd",Inv);
             if (table == "sessions")
             {
-                if (window.Includes(day) && f[2] == "Complete") completeSessions++;
+                // Historical chart preload provides context only. Record the actual playback
+                // sessions so the checker can exclude warm-up dates, even on zero-trade days.
+                if (!window.Includes(day) || (State != State.Realtime && State != State.Terminated)) return;
+                if (f[2] == "Complete")
+                {
+                    completeSessions++;
+                    int count = int.Parse(f[9],Inv);
+                    referenceTrades += count;
+                    if (window.FollowsPlayback) ActionLog(day,"Session",count,f[2]);
+                }
+                else if (priorDate == day) partialSession = true;
                 return;
             }
             if (f[3] == "AsiaHigh") asiaDate = day;
@@ -230,7 +268,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 PositionAccount == null || PositionAccount.MarketPosition != MarketPosition.Flat) return false;
             lock (Account.Orders)
                 foreach (var order in Account.Orders)
-                    if (order.Instrument != null && order.Instrument.FullName == Symbol &&
+                    if (order.Instrument != null && order.Instrument.FullName == contract &&
                         order.OrderState != OrderState.Cancelled && order.OrderState != OrderState.Filled &&
                         order.OrderState != OrderState.Rejected) return false;
             return true;
