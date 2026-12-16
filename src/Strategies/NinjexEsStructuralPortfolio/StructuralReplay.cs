@@ -22,6 +22,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         private string status;
         private Slot slot;
 
+        // Read-only at the first RTH close for the paired MES experiment.
+        internal int OvernightTicks { get { return onHigh-onLow; } }
+        internal double FrozenAsiaHigh { get { return asia*.25; } }
+
         private sealed class Slot
         {
             internal string Setup;

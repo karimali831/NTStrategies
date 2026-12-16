@@ -1,24 +1,26 @@
 # ES structural portfolio
 
+**Start here for [Phase 6 long replay, the paired ES/MES settings and the 13-expiry run schedule](LONG-REPLAY.md).** Use NinjexMesStructuralPlayback on a second matching chart for seven-MES longs with optional four-MES shorts. For ES-only comparison use the capture mode in that guide. The steps below describe the original one-ES control.
+
 Use `NinjexEsStructuralPortfolio` for the frozen 1.0.0 reference. It writes simulated trades and never sends orders. Use **NinjexEsStructuralPlayback** on any dated quarterly ES chart with **Playback101 only**. New instances follow the Playback dates by default. The order switch defaults to off.
 
-**There is no initial stop.** A completed minute must establish at least 20 ES points of favourable movement from the fill before the first protective order can be requested. The stop locks in half the peak gain, rounded down to a whole tick. Before activation a long can remain unprotected until the one-hour deadline. The test does not enforce an account drawdown limit.
+**The original ES long has no initial stop.** A completed minute must establish at least 20 ES points of favourable movement from the fill before the first protective order can be requested. The stop locks in half the peak gain, rounded down to a whole tick. Before activation a long can remain unprotected until the one-hour deadline. The test does not enforce an account drawdown limit.
 
 ## Prepare
 
-1. Use the repository's existing NinjaScript directory link or install the four C# files in this directory together once. If using a link, move any duplicate manual copies of these classes outside NinjaTrader's Custom tree. Keep the repository copies. Do not install the tests under Custom.
+1. Use the repository's existing NinjaScript directory link or install the six C# files in this directory together once. If using a link, move any duplicate manual copies of these classes outside NinjaTrader's Custom tree. Keep the repository copies. Do not install the tests under Custom.
 2. Run the following from the repository root on Windows. These checks use synthetic data, .NET Framework and Python 3.10+ with the standard library.
 
 ```powershell
 .\tests\es_structural\Check-3A.cmd
-python -B -m unittest discover -s tools -p "test_structural_playback.py" -v
+python -B -m unittest discover -s tools -p "test*structural_playback.py" -v
 ```
 
 3. Compile in the NinjaScript Editor with F5. The Windows checks compile the adapter against test doubles. Only NinjaTrader can verify the actual platform APIs and fills. Fix errors before enabling it.
 
 ## Select the playback window
 
-Use an unmerged ES contract with March, June, September or December expiry. The strategy reads the expiry from the chart. It checks the ES tick and point values, 5 Minute Last, On bar close, CME US Index Futures ETH and US Eastern platform time. Use a flat **Playback101** account with no working orders, Relay disconnected and no other strategy placing orders on that account. Leave Start behavior at Wait until flat.
+Leave Publish signals to MES off for the one-ES control. Use an unmerged ES contract with March, June, September or December expiry. The strategy reads the expiry from the chart. It checks the ES tick and point values, 5 Minute Last, On bar close, CME US Index Futures ETH and US Eastern platform time. Use a flat **Playback101** account with no working orders, Relay disconnected and no other strategy placing orders on that account. Leave Start behavior at Wait until flat.
 
 1. Pull the update, disable the strategy and compile with F5. Reopen the strategy settings. The **Playback window** dropdown replaces the old Phase 3B checkbox. Check the dropdown when reusing a saved template.
 2. Pick the contract and dates in Playback, rewind once and pause. Use the same [Playback data source](https://ninjatrader.com/support/helpGuides/nt8/playback.htm) as in the original test for comparisons. Historical chart preload supplies context only. Ensure the chart contains the prior US afternoon and complete overnight session.
@@ -43,7 +45,7 @@ Use the path printed at startup if your NinjaTrader user data location differs. 
 | Run | Directory under NinjexData | CSVs |
 |---|---|---|
 | Order-free reference | `NinjexEsStructuralPortfolio\1.0.0\<chart-expiry>\<run>` | sessions, events, trades |
-| Playback | `NinjexEsStructuralPlayback\<window>\<chart-expiry>\<run>` | sessions, events, trades, actions, orders, fills, native |
+| Playback | `NinjexEsStructuralPlayback\<window>\<chart-expiry>\<run>` | sessions, events, trades, actions, orders, fills, native, plus rth for PlaybackDates |
 
 For example, Phase3C on the March chart writes to `NinjexEsStructuralPlayback\3C\ES_03-25\<run>`. From the repository root in PowerShell, inspect the newest run across expiries. Add `--phase 3C` to inspect only the newest 3C run.
 

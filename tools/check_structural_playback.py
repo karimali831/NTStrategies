@@ -95,9 +95,12 @@ def inspect_run(folder,requested=None):
     progress=str(count) if phase==PLAYBACK else f'{count}/{len(days)}'
     print(f'{phase} | {symbol} | {span} | {progress} complete sessions')
     print('State |',' | '.join(r['Action']+' '+r['Detail'] for r in actions
-          if r['Action'] in ('Armed','Disabled','Gate','Fault','Incomplete','Finished')) or 'Waiting for Realtime')
+          if r['Action'] in ('Armed','Disabled','Gate','Fault','Incomplete','Finished','Publishing','Published','Capturing','Captured')) or 'Waiting for Realtime')
     print('Queued signals',sum(r['Action']=='Queued' for r in actions),
           '| fills',len(read(folder,'fills')),'| simulated trades',len(read(folder,'native')))
+    skipped = [a for a in actions if a['Action']=='Skipped']
+    if skipped:
+        print('Skipped dates',len(skipped),'| latest',skipped[-1]['TimeET'][:10],skipped[-1]['Detail'])
     if phase!=PLAYBACK:
         print('Fixed date preset. Select PlaybackDates to follow the Playback control.')
     return phase
@@ -129,6 +132,11 @@ def compare(reference,run,phase=None):
     else:
         reference_days=[r['Date'] for r in read(reference,'sessions')
                         if days[0]<=r['Date']<=days[-1] and r['Status']=='Complete']
+        if any(a['Action']=='Calendar' and a['Detail']=='Phase5' for a in actions):
+            from check_mes_structural_playback import calendar
+            eligible=set(calendar('M'+symbol))
+            reference_days=[d for d in reference_days if d in eligible]
+            expect(days==sorted(d for d in eligible if days[0]<=d<=days[-1]),'missing Phase 5 date in playback span')
         expect(reference_days==days,'missing or unexpected playback session inside reference range')
     ref={}
     for table in ('sessions','events','trades'):
