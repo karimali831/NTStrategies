@@ -114,7 +114,13 @@ def validate(run, source=None, full=False, ledger=None):
         records[parent].append(o)
         terminals[o['OrderId'], parent, o['Name']] = o
     check(all(o['State'] in ('Cancelled','Filled') for o in terminals.values()), 'Unresolved orders')
-    check(sum(int(o['Filled']) for o in terminals.values()) == sum(int(f['Qty']) for f in fills), 'Order/fill size mismatch')
+    executed=Counter()
+    for f in fills:
+        executed[f['OrderId'],f['Name']]+=int(f['Qty'])
+    booked=Counter()
+    for o in terminals.values():
+        booked[o['OrderId'],o['Name']]+=int(o['Filled'])
+    check(booked == executed, 'Order/fill size mismatch')
     check(set(records)=={('NX6S_' if r['Side']=='Short' else 'NX6L_')+r['Key'] for r in native}, 'Unexpected order owner')
     byday=defaultdict(list)
     net=dd=0.0
@@ -152,6 +158,8 @@ def validate(run, source=None, full=False, ledger=None):
         dd=float(r['MaxOpenDD'])
         byday[t.date().isoformat()].append(r)
     check(all(time(a['ExitET'])<=time(b['EntryET']) for a,b in zip(native,native[1:])), 'Overlapping trades')
+    check([a['Key'] for a in lines(actions,'Exit')]==[r['Key'] for r in native
+          if r['Reason'] in ('Through','Time','Yield')], 'Missing or unexpected market exit request')
     signals=lines(actions,'Signal')
     check([s['Key'] for s in signals]==sorted({s['Key'] for s in signals}) and
           all(time(s['TimeET']).strftime('%Y%m%d_%H%M')==s['Key'] and s['TimeET'][:10] in days for s in signals),

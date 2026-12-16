@@ -119,6 +119,32 @@ internal static class CheckPhase6
         }
     }
 
+    static void LockedCore()
+    {
+        var es=Es(true,true);
+        var mes=Mes(true);
+        Start(es); Start(mes);
+        es.Bar(D.AddMinutes(959),false,5001);
+        mes.Bar(D.AddMinutes(959),false,5001);
+        for (int n=1;n<=2;n++)
+        {
+            DateTime d=D.AddDays(n);
+            Overnight(es,d,true);
+            for (int t=571;t<=960;t++)
+            {
+                var at=d.AddMinutes(t);
+                // Two reservations on the loss day. Only native prices cross the daily limit.
+                es.Custom(at,false,5000,t==575 ? 5011 : 5001,4999,n==1 && t==636 ? 5001 : 5000);
+                mes.TestPrice=n==1 && t>=635 ? 4960 : 5000;
+                mes.Bar(at,false,5001);
+            }
+        }
+        mes.SetState(State.Terminated); es.SetState(State.Terminated);
+        Need(mes.Buys.Count==2 && mes.Buys[1].Date==D.AddDays(2),"native core lock or next day reset");
+        Need(es.Output.Exists(v=>v.Contains("3 ES signals")) && mes.Output.Exists(v=>v.Contains("Finished | 2 complete")),
+            "lost core signal on locked day");
+    }
+
     static void Engine()
     {
         var s=new StructuralShorts(5000,199);
@@ -189,6 +215,7 @@ internal static class CheckPhase6
         mes=Mes(true); mes.Account.Name="Sim101"; Start(mes);
         Need(mes.Output.Exists(v=>v.Contains("DISARMED")),"account gate");
         mes.SetState(State.Terminated);
+        LockedCore();
         Paired(true,true,false,false);
         Paired(true,true,true,false);
         Paired(true,false,false,true);

@@ -160,9 +160,17 @@ namespace NinjaTrader.NinjaScript.Strategies
             System.Threading.Interlocked.Exchange(ref heartbeat,end.Ticks);
             if (!available) return;
             lock (queue)
-                if (queue.Count>0 && end>=queue.Peek().At.AddMinutes(2))
-                    throw new InvalidDataException("MES has not received "+queue.Peek().Key+
-                        ". Check matching MES Last ticks and restart the pair.");
+            {
+                // An excluded warm-up day need not have MES ticks.
+                foreach (Message message in queue)
+                {
+                    if (message.Kind=="Skipped") continue;
+                    if (end>=message.At.AddMinutes(2))
+                        throw new InvalidDataException("MES has not received "+message.Key+
+                            ". Check matching MES Last ticks and restart the pair.");
+                    break;
+                }
+            }
         }
         internal void Send(DateTime at,string kind,string detail,double price)
         {
