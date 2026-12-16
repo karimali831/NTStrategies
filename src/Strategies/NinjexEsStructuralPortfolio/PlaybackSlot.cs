@@ -15,30 +15,30 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal readonly DateTime First, Last;
         internal readonly int Sessions, Trades;
 
-        internal StructuralPlaybackWindow(Ninjex.ESResearch.PlaybackPeriod period)
+        internal StructuralPlaybackWindow(global::Ninjex.ESResearch.PlaybackPeriod period)
         {
             switch (period)
             {
-                case Ninjex.ESResearch.PlaybackPeriod.PlaybackDates:
+                case global::Ninjex.ESResearch.PlaybackPeriod.PlaybackDates:
                     Id = "PlaybackDates";
                     First = DateTime.MinValue;
                     Last = DateTime.MaxValue;
                     break;
-                case Ninjex.ESResearch.PlaybackPeriod.Phase3A:
+                case global::Ninjex.ESResearch.PlaybackPeriod.Phase3A:
                     Id = "3A";
                     First = new DateTime(2025,4,1);
                     Last = new DateTime(2025,4,2);
                     Sessions = 2;
                     Trades = 2;
                     break;
-                case Ninjex.ESResearch.PlaybackPeriod.Phase3B:
+                case global::Ninjex.ESResearch.PlaybackPeriod.Phase3B:
                     Id = "3B";
                     First = new DateTime(2025,3,19);
                     Last = new DateTime(2025,4,11);
                     Sessions = 18;
                     Trades = 11;
                     break;
-                case Ninjex.ESResearch.PlaybackPeriod.Phase3C:
+                case global::Ninjex.ESResearch.PlaybackPeriod.Phase3C:
                     Id = "3C";
                     First = new DateTime(2025,2,28);
                     Last = new DateTime(2025,3,12);
