@@ -56,76 +56,74 @@ internal static class CheckPlayback
         MustThrow(()=>s.Buy(t.AddMinutes(1),5000),"stale fill");
         MustThrow(()=>s.Next(t.AddSeconds(10),5000),"missing acknowledgement");
         s.Buy(t.AddSeconds(2),5000);
+        Need(s.Stop==4980 && s.State==PlaybackSlot.Phase.AwaitStop,"initial stop at fill minus 20");
+        s.Acknowledge(4979.75);
+        MustThrow(()=>s.Next(t.AddSeconds(4),5000),"unacknowledged ES stop");
+        s.Acknowledge(4980);
         s.Last(t.AddSeconds(1),5050);
         s.Last(t.AddSeconds(3),5019.75);
         s.Completed(t.AddMinutes(1),5050);
-        Need(s.Next(t.AddMinutes(1),5010)==Request.None,"pre-fill high was counted");
+        Need(s.Next(t.AddMinutes(1),5010)==Request.None,"pre-fill high");
         s.Last(t.AddSeconds(70),5020.25);
-        Need(s.Next(t.AddSeconds(71),5020)==Request.None,"stop activated too soon");
+        Need(s.Next(t.AddSeconds(71),5020)==Request.None,"intrabar trail");
         s.Completed(t.AddMinutes(2),5020.25);
-        Need(s.Next(t.AddMinutes(2),5020)==Request.Place && s.Stop==5010,"odd ticks");
-        s.Acknowledge(5009);
-        Need(s.Next(t.AddSeconds(121),5020)==Request.None,"stale price acknowledgement");
-        s.Acknowledge(5010);
-        s.Completed(t.AddMinutes(3),5020);
-        Need(s.Next(t.AddMinutes(3),5020)==Request.None,"stop loosened");
-        Need(s.Next(t.AddMinutes(60),5020)==Request.Cancel,"cancel at deadline");
-        Need(s.Next(t.AddMinutes(60),5020)==Request.None,"premature market exit");
-        s.Sell(true,5009.75);
-        Need(s.Next(t.AddMinutes(60),5009.75)==Request.None && s.Reason=="Stop","double sell");
+        Need(s.Next(t.AddMinutes(2),5020)==Request.Amend && s.Stop==5013.5,"two-thirds trail");
+        s.Acknowledge(5013.5);
+        s.Completed(t.AddMinutes(3),5019);
+        Need(s.Next(t.AddMinutes(3),5020)==Request.None,"loosened stop");
+        s.Sell(true,5013.25);
+        Need(s.Reason=="Trail" && s.Next(t.AddMinutes(60),5000)==Request.None,"duplicate exit");
         MustThrow(()=>s.Sell(false,5010),"duplicate fill");
 
-        s = new PlaybackSlot(t,"Prior close");
+        s=new PlaybackSlot(t,"Prior close");
+        s.Acknowledge(4980.25);
         s.Buy(t,5000.25);
+        MustThrow(()=>s.Acknowledge(4979.75),"unexpected stop move");
+        MustThrow(()=>s.Cancelled(),"unplanned stop cancellation");
+        s.Sell(true,4979.75);
+        Need(s.Reason=="Initial","gap through initial stop");
+        s=new PlaybackSlot(t,"Prior close");
+        s.Buy(t,5000.25);
+        s.Acknowledge(4980.25);
         s.Last(t.AddSeconds(4),5020.25);
         s.Completed(t.AddMinutes(1),5020.25);
-        Need(s.Next(t.AddMinutes(1),5010)==Request.Sell && s.Reason=="Through","stop under water");
+        Need(s.Next(t.AddMinutes(1),5010)==Request.Sell && s.Reason=="Through","through bid");
         s.Sell(false,5009.25);
         Need(s.Within==550,"last-trade drawdown");
-        s = new PlaybackSlot(t,"Asia high");
+        s=new PlaybackSlot(t,"Asia high");
         s.Buy(t,5000);
         MustThrow(()=>s.Completed(t.AddMinutes(2),5001),"missing minute");
-        Console.WriteLine("PASS  Timing, tick rounding, gaps, cancellation race and duplicate-fill checks");
+        Console.WriteLine("PASS  Mandatory protection, stop acknowledgement, timing, gaps and partial lifecycle");
     }
 
     private static void TimeExit()
     {
-        DateTime t = new DateTime(2025,4,2,10,30,0);
-        var s = new PlaybackSlot(t,"Prior close");
+        DateTime t=new DateTime(2025,4,2,10,30,0);
+        var s=new PlaybackSlot(t,"Prior close");
         s.Buy(t,5000);
+        s.Acknowledge(4980);
         s.Last(t.AddSeconds(30),5020);
         for (int i=1;i<=60;i++)
         {
-            DateTime end = t.AddMinutes(i);
+            DateTime end=t.AddMinutes(i);
             s.Completed(end,i==1 ? 5020 : i==60 ? 5100 : 5025.75);
-            Request r = s.Next(end,5020);
-            if (i==1 || i==2)
+            Request r=s.Next(end,5020);
+            if (i<=2)
             {
-                Need(r==(i==1 ? Request.Place : Request.Amend),"wrong protective action");
-                Need(s.Stop==(i==1 ? 5010 : 5012.75),"wrong stop price");
+                Need(r==Request.Amend && s.Stop==(i==1 ? 5013.25 : 5017),"wrong stop price");
                 s.Acknowledge(s.Stop);
             }
             else if (i<60) Need(r==Request.None,"unexpected instruction");
             else
             {
-                Need(r==Request.Cancel && s.Stop==5012.75,"stop changed on final bar");
-                Need(s.Next(end,5020)==Request.None,"sell before cancellation");
+                Need(r==Request.Sell && s.Stop==5017,"stop changed on final bar");
+                Need(s.Next(end,5020)==Request.None,"duplicate market exit");
                 s.Cancelled();
-                Need(s.Next(end,5020)==Request.Sell,"missing sell on cancel");
                 s.Sell(false,5020);
                 Need(s.Reason=="Time" && s.State==PlaybackSlot.Phase.Closed,"wrong final state");
             }
         }
-        s = new PlaybackSlot(t,"Prior close");
-        s.Buy(t,5000);
-        for (int i=1;i<=60;i++)
-        {
-            s.Completed(t.AddMinutes(i),5001);
-            Need(s.Next(t.AddMinutes(i),4990)==(i==60 ? Request.Sell : Request.None),"unprotected exit");
-        }
-        s.Sell(false,4990);
-        Need(s.Reason=="Time" && s.Low==-500,"wrong time exit without stop");
-        Console.WriteLine("PASS  Amendments and timed exits with and without a working stop");
+        Console.WriteLine("PASS  Managed time exit and monotonic amendments");
     }
 
     // A fully synthetic ET session. The first simulated trade stops out early.

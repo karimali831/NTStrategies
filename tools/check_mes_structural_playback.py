@@ -165,6 +165,19 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
               ', extra '+str(sorted(set(days)-set(wanted))))
     source = source or publisher(run, actions)
     pair_check(source, actions, days, symbol)
+    protected=bool(lines(actions,'Risk'))
+    small=protected and marker(actions,'Risk')=='ProtectedSmall1'
+    check(protected==bool(lines(read(source,'actions'),'Risk')), 'ES/MES risk versions differ')
+    if protected:
+        from review_structural_playback import reduced, size
+        check(marker(actions,'Risk') in ('Protected1','ProtectedSmall1') and marker(read(source,'actions'),'Risk')=='Protected1',
+              'Risk model mismatch')
+        check(not ledger, 'The original Phase 5 ledger is not a protected execution benchmark')
+        risk_bars=defaultdict(dict)
+        for b in read(source,'rth'):
+            risk_bars[b['Date']][int(b['Minute'])]=tuple(float(b[k])*4 for k in ('Open','High','Low','Close'))
+        check([r['Key'] for r in native]==[a['Key'] for a in lines(actions,'InitialStop')],
+              'Missing or duplicate protective instruction')
     fills, orders = read(run, 'fills'), read(run, 'orders')
     keys = [r['Key'] for r in native]
     check(keys == sorted(set(keys)) == [a['Key'] for a in lines(actions,'Submit')] and
@@ -193,13 +206,29 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
         k=r['Key']
         t=time(r['SignalET'])
         short = r['Setup'] in SHORT
-        qty=4 if short else 7
+        qty=(2 if small else 4) if short else int(r['Qty']) if protected else 7
+        if protected:
+            check(1<=qty<=7,k+' unsafe quantity')
         check(r['Setup'] in LONG+SHORT and r['Side']==('Short' if short else 'Long') and int(r['Qty'])==qty,
               k+' side or size')
         check(t.strftime('%Y%m%d_%H%M')==k and t.date().isoformat() in days, k+' signal date')
         tag=('NX6S_' if short else 'NX6L_')+k
         if short:
             check(mode=='Expanded' and {o['Name'] for o in records[tag]} >= {'Stop loss','Profit target'}, k+' missing short bracket')
+        if protected:
+            ticks=48 if short else 128
+            action=next(a for a in lines(actions,'InitialStop') if a['Key']==k)
+            equal(action['Value'],ticks,k+' wrong initial distance')
+            initial=float(r['Entry'])+ticks*(.25 if short else -.25)
+            check(any(o['Name']=='Stop loss' and o['State'] in ('Accepted','Working','Filled')
+                      and int(o['Qty'])==qty and abs(float(o['Stop'])-initial)<.25
+                      for o in records[tag]), k+' missing initial protection at fill price and quantity')
+            if short:
+                check(any(o['Name']=='Profit target' and o['State'] in ('Accepted','Working','Filled')
+                          and int(o['Qty'])==qty and abs(float(o['Limit'])-(float(r['Entry'])-18))<.25
+                          for o in records[tag]), k+' wrong short target or quantity')
+            check(r['Reason'] in (('Time','Stop','Target','Yield') if short else ('Initial','Trail','Through','Time')),
+                  k+' unexpected exit reason')
         if r['Reason']=='Trail':
             check(any(o['Name']=='Stop loss' for o in records[tag]) and
                   any(a['Key']==k for a in lines(actions,'Protect')), k+' missing long trail')
@@ -207,6 +236,14 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
         buys=[f for f in group if f['Name']==tag]
         sells=[f for f in group if f['Name']!=tag]
         check(buys and sells and buys+sells==group, k+' fill sequence')
+        if protected:
+            owner={'Initial':'Stop loss','Trail':'Stop loss','Stop':'Stop loss','Target':'Profit target'}.get(r['Reason'],'NX6X_'+k)
+            check(all(f['Name']==owner for f in sells),k+' exit fill differs from risk reason')
+            levels=[float(a['Value']) for a in lines(actions,'Protect') if a['Key']==k]
+            ack={float(o['Stop']) for o in records[tag] if o['Name']=='Stop loss'
+                 and o['State'] in ('Accepted','Working','Filled') and int(o['Qty'])==qty}
+            check(levels==sorted(set(levels)) and all(v>float(r['Entry']) and v in ack for v in levels)
+                  and not (levels and (short or r['Reason']=='Initial')),k+' invalid stop progression')
         for items, side, price in [(buys,'SellShort' if short else 'Buy','Entry'),(sells,'BuyToCover' if short else 'Sell','Exit')]:
             check(all(f['Side']==side and int(f['Qty'])>0 and float(f['Price'])>0 and
                       (f['OrderId'],tag,f['Name']) in terminals for f in items) and
@@ -235,8 +272,8 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
         ds=d['Date']
         rows=byday[ds]
         actual={r['Key']:r for r in rows}
-        core=0.0
-        seen=False
+        core=budget=0.0
+        seen=stopped=False
         for signal in (s for s in signals if s['TimeET'][:10]==ds):
             k, setup=signal['Key'],signal['Detail']
             if setup in SHORT:
@@ -245,12 +282,20 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
                     omitted.append(k)
                     seen=True
                     continue
-            elif core<=-1400:
-                locks.append(k)
-                continue
             else:
-                check(k in actual,k+' missing core')
+                if protected:
+                    at=time(signal['TimeET'])
+                    qty=size(reduced(risk_bars[ds],at.hour*60+at.minute),budget,stopped,small=small)
+                else:
+                    qty=0 if core<=-1400 else 7
+                if not qty:
+                    locks.append(k)
+                    continue
+                check(k in actual and int(actual[k]['Qty'])==qty,k+' missing or incorrectly sized core')
                 core+=float(actual[k]['Net'])
+                stopped=stopped or actual[k]['Reason']=='Initial'
+            check(k in actual,k+' missing fill')
+            budget+=float(actual[k]['Net'])
             seen=True
             expected.append((k,setup))
         pnl=sum(float(r['Net']) for r in rows)
@@ -274,7 +319,7 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
     if (source / 'rth.csv').is_file():
         # Import here because the ES review also uses this module's log helpers.
         from review_structural_playback import review
-        events = review(source, full)
+        events = review(source, full, protected, mode=='Expanded',small=small)
         report_proxy(compare_proxy(events, native, mode, dd), comparison)
     else:
         check(not comparison, 'The paired ES run needs rth.csv for --comparison.')

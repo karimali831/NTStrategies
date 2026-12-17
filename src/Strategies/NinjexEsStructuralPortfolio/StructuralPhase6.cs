@@ -89,6 +89,42 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
     }
 
+    // Measured on completed ES minutes only, including the signal minute.
+    // Keep the raw setup stream intact even when the risk policy refuses an entry.
+    internal sealed class StructuralRisk
+    {
+        internal const string Version = "Protected1", SmallVersion = "ProtectedSmall1";
+        internal const int MesTicks=128, EsTicks=80, ShortTicks=48, DailyLimit=1400;
+        private readonly double[] highs=new double[5], lows=new double[5];
+        private int count;
+        private double opening;
+        internal bool Reduced { get; private set; }
+        internal void Minute(int t,double high,double low)
+        {
+            if (t==571) { count=0; opening=0; Reduced=false; }
+            if (t!=571+count || high<low || low<=0)
+                throw new InvalidDataException("Missing risk context, restart before the ES open.");
+            highs[count%5]=high;
+            lows[count%5]=low;
+            if (++count<5) return;
+            double hi=highs[0], lo=lows[0];
+            for (int i=1;i<5;i++) { hi=Math.Max(hi,highs[i]); lo=Math.Min(lo,lows[i]); }
+            if (count==5) opening=hi-lo;
+            Reduced=opening>=20 || hi-lo>=15;
+        }
+
+        internal static int Budget(bool small) { return small ? 600 : DailyLimit; }
+        internal static int ShortSize(bool small) { return small ? 2 : 4; }
+        internal static int LongSize(bool es,bool reduced,double dayNet,bool stopped,bool small=false)
+        {
+            if (stopped || dayNet<=-Budget(small)) return 0;
+            if (es) return !reduced && dayNet+DailyLimit>=EsTicks*12.5+30 ? 1 : 0;
+            int affordable=(int)Math.Floor((Budget(small)+dayNet)/(MesTicks*1.25+4));
+            int maximum=small ? (reduced ? 1 : 3) : (reduced ? 2 : 7);
+            return Math.Min(maximum,affordable);
+        }
+    }
+
     // One paired ES publisher and one MES consumer in the same NinjaTrader process.
     // No order calls cross chart threads. Only the MES chart consumes messages, on
     // its own Last events. Neither chart reads recorded signals or a results file.
@@ -99,8 +135,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             internal readonly DateTime At;
             internal readonly string Kind, Detail;
             internal readonly double Price;
-            internal Message(DateTime at, string kind, string detail, double price)
-            { At=at; Kind=kind; Detail=detail; Price=price; }
+            internal readonly bool Reduced;
+            internal Message(DateTime at, string kind, string detail, double price,bool reduced=false)
+            { At=at; Kind=kind; Detail=detail; Price=price; Reduced=reduced; }
             internal bool Short { get { return Detail=="AH_F" || Detail=="OFF_F"; } }
             internal string Key { get { return At.ToString("yyyyMMdd_HHmm",CultureInfo.InvariantCulture); } }
         }
@@ -172,14 +209,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
             }
         }
-        internal void Send(DateTime at,string kind,string detail,double price)
+        internal void Send(DateTime at,string kind,string detail,double price,bool reduced=false)
         {
             lock (queue)
             {
                 if (closed) throw new InvalidOperationException("Playback pair is closed.");
                 if (!joined) throw new InvalidOperationException("MES is not paired. Pause and enable both before starting playback.");
                 started = true;
-                queue.Enqueue(new Message(at,kind,detail,price));
+                queue.Enqueue(new Message(at,kind,detail,price,reduced));
                 available=true;
             }
         }

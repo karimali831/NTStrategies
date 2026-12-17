@@ -76,8 +76,8 @@ namespace NinjaTrader.NinjaScript.Strategies
     // This object never receives a virtual entry, exit, high-water mark or stop instruction.
     internal sealed class PlaybackSlot
     {
-        internal enum Phase { AwaitBuy, Long, AwaitStop, AwaitCancel, ReadySell, AwaitSell, Closed }
-        internal enum Request { None, Place, Amend, Cancel, Sell }
+        internal enum Phase { AwaitBuy, Long, AwaitStop, AwaitSell, Closed }
+        internal enum Request { None, Amend, Sell }
 
         internal readonly DateTime Signal;
         internal readonly string Setup, Key;
@@ -91,7 +91,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal double Low { get; private set; }
         internal double Within { get; private set; }
         private DateTime lastEnd, pendingSince;
-        private double firstHigh, completedHigh, desired;
+        private double firstHigh, completedHigh, desired, acknowledged;
 
         internal PlaybackSlot(DateTime signal, string setup)
         {
@@ -106,8 +106,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (State != Phase.AwaitBuy || price <= 0 || time < Signal || time >= Signal.AddMinutes(1))
                 throw new InvalidOperationException("Unexpected or late entry fill.");
             Entry = firstHigh = completedHigh = price;
-            Opened = time;
-            State = Phase.Long;
+            Opened = pendingSince = time;
+            Stop = Entry - StructuralRisk.EsTicks*.25;
+            State = acknowledged==Stop ? Phase.Long : Phase.AwaitStop;
         }
 
         private void Mark(double price)
@@ -136,71 +137,58 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (end >= Signal.AddMinutes(60)) return;
             completedHigh = Math.Max(completedHigh,end == Signal.AddMinutes(1) ? firstHigh : high);
             int gain = (int)Math.Round((completedHigh-Entry)*4);
-            if (gain >= 80) desired = Entry + (gain/2)*.25;
+            if (gain >= 80) desired = Entry + (gain*2/3)*.25;
         }
 
-        // Set the state BEFORE handing a request to NinjaTrader. Playback callbacks can
-        // run inside order methods. Only a confirmed cancellation permits a market exit.
+        // SetStopLoss owns the working order. A managed exit retires it automatically.
         internal Request Next(DateTime time, double bid)
         {
-            if (State == Phase.Closed) return Request.None;
-            if (State == Phase.AwaitBuy || State == Phase.AwaitStop ||
-                State == Phase.AwaitCancel || State == Phase.AwaitSell)
+            if (State==Phase.Closed) return Request.None;
+            if (State!=Phase.Long)
             {
-                if (time >= pendingSince.AddSeconds(10))
-                    throw new InvalidOperationException("Playback order acknowledgement timeout "+State);
+                int seconds=State==Phase.AwaitStop ? 2 : 10;
+                if (time>=pendingSince.AddSeconds(seconds))
+                    throw new InvalidOperationException("Playback acknowledgement timeout "+State);
                 return Request.None;
             }
-            if (State == Phase.ReadySell)
+            bool expired=time>=Signal.AddMinutes(60);
+            if (expired || (time>=lastEnd && desired>Stop && !(bid>desired)))
             {
-                pendingSince = time;
-                State = Phase.AwaitSell;
+                Reason=expired ? "Time" : (bid>0 ? "Through" : "NoBid");
+                pendingSince=time;
+                State=Phase.AwaitSell;
                 return Request.Sell;
             }
-            bool expired = time >= Signal.AddMinutes(60);
-            if (expired || (time >= lastEnd && desired > Stop && !(bid > desired)))
-            {
-                Reason = expired ? "Time" : (bid > 0 ? "Through" : "NoBid");
-                pendingSince = time;
-                if (Stop > 0)
-                {
-                    State = Phase.AwaitCancel;
-                    return Request.Cancel;
-                }
-                State = Phase.AwaitSell;
-                return Request.Sell;
-            }
-            if (time < lastEnd || desired <= Stop) return Request.None;
-            bool amend = Stop > 0;
-            Stop = desired;
-            pendingSince = time;
-            State = Phase.AwaitStop;
-            return amend ? Request.Amend : Request.Place;
+            if (time<lastEnd || desired<=Stop) return Request.None;
+            Stop=desired;
+            pendingSince=time;
+            State=Phase.AwaitStop;
+            return Request.Amend;
         }
 
         internal void Acknowledge(double price)
         {
-            if (State == Phase.AwaitStop && price == Stop) State = Phase.Long;
+            // Playback can acknowledge the managed stop before the entry execution callback.
+            if (State==Phase.Long && price!=Stop)
+                throw new InvalidOperationException("Unexpected change to working ES protection.");
+            acknowledged=price;
+            if (State==Phase.AwaitStop && price==Stop) State=Phase.Long;
         }
 
         internal void Cancelled()
         {
-            if (State != Phase.AwaitCancel) throw new InvalidOperationException("Unexpected stop cancellation.");
-            State = Phase.ReadySell;
+            if (State!=Phase.AwaitSell && State!=Phase.Closed)
+                throw new InvalidOperationException("Unexpected ES protection cancellation.");
         }
 
-        internal void Sell(bool stopped, double price)
+        internal void Sell(bool stopped,double price)
         {
-            // A fill during cancellation wins. Never send a second sell.
-            if (stopped)
-            {
-                if (Stop <= 0 || (State != Phase.AwaitCancel && State != Phase.AwaitStop && State != Phase.Long))
-                    throw new InvalidOperationException("Unexpected stop fill.");
-                Reason = "Stop";
-            }
-            else if (State != Phase.AwaitSell) throw new InvalidOperationException("Unexpected market exit.");
+            if (State==Phase.Closed || State==Phase.AwaitBuy)
+                throw new InvalidOperationException("Unexpected ES exit.");
+            if (stopped) Reason=acknowledged>Entry ? "Trail" : "Initial";
+            else if (State!=Phase.AwaitSell) throw new InvalidOperationException("Unexpected market exit.");
             Mark(price);
-            State = Phase.Closed;
+            State=Phase.Closed;
         }
     }
 }

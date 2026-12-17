@@ -47,6 +47,7 @@ namespace NinjaTrader.Cbi
     public enum ErrorCode { NoError }
     public enum EntryHandling { AllEntries }
     public enum SetOrderQuantity { Strategy }
+    public enum StopTargetHandling { ByStrategyPosition, PerEntryExecution }
     public enum TimeInForce { Gtc }
     public enum StartBehavior { WaitUntilFlat }
     public enum RealtimeErrorHandling { StopCancelClose }
@@ -100,6 +101,7 @@ namespace NinjaTrader.NinjaScript.Strategies
     public class Strategy
     {
         public string Name, Description;
+        public StopTargetHandling StopTargetHandling;
         public State State;
         public Calculate Calculate;
         public int EntriesPerDirection, BarsRequiredToTrade;
@@ -129,15 +131,22 @@ namespace NinjaTrader.NinjaScript.Strategies
         private int delayedQty;
         public double TestPrice=5000, TestBid=4999.75;
         private string bracket;
+        private int stopTicks, bracketQty;
+        private double stopLevel;
+        public bool LoseStop;
+        public int Stopped;
         private void Acknowledge(string tag,string name,double limit,double stop,OrderState status=OrderState.Working)
         {
             var order=new Order { Name=name, FromEntrySignal=tag, Instrument=Instrument, OrderId=name+tag };
-            OnOrderUpdate(order,limit,stop,4,0,0,status,clock,ErrorCode.NoError,"");
+            OnOrderUpdate(order,limit,stop,bracketQty,0,0,status,clock,ErrorCode.NoError,"");
         }
         protected void SetStopLoss(string tag,CalculationMode mode,double amount,bool simulated)
         {
-            if (mode==CalculationMode.Ticks && amount==48) bracket=tag;
-            else if (mode==CalculationMode.Price) Acknowledge(tag,"Stop loss",0,amount);
+            if (simulated) throw new InvalidDataException("Simulated stop");
+            if (mode==CalculationMode.Ticks && amount==(tag.StartsWith("NX6S") ? 48 : tag.StartsWith("NX6L") ? 128 : 80))
+            { bracket=tag; stopTicks=(int)amount; }
+            else if (mode==CalculationMode.Price && tag==bracket && amount>stopLevel)
+            { stopLevel=amount; Acknowledge(tag,"Stop loss",0,amount); }
             else throw new InvalidDataException("Wrong bracket stop");
         }
         protected void SetProfitTarget(string tag,CalculationMode mode,double amount)
@@ -146,8 +155,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         protected void EnterShort(int index,int qty,string name)
         {
-            if (bracket!=name || qty!=4 || Position.Quantity!=0) throw new InvalidDataException("Missing bracket or overlap");
-            ShortOrders++;
+            if (bracket!=name || (qty!=4 && qty!=2) || Position.Quantity!=0) throw new InvalidDataException("Missing bracket or overlap");
+            bracketQty=qty; ShortOrders++;
             Fill(qty,name,OrderAction.SellShort,"");
             Acknowledge(name,"Stop loss",0,TestPrice+12);
             Acknowledge(name,"Profit target",TestPrice-18,0);
@@ -158,7 +167,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             Fill(qty,name,OrderAction.BuyToCover,from);
         }
         public void ConfirmCover() { Fill(delayedQty,delayedName,OrderAction.BuyToCover,delayedFrom); }
-        public void Target() { Fill(4,"Profit target",OrderAction.BuyToCover,bracket); }
+        public void Target() { Fill(bracketQty,"Profit target",OrderAction.BuyToCover,bracket); }
         public void Tick(DateTime time,double price)
         {
             clock=time;
@@ -178,16 +187,24 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected void CancelOrder(Order order) { throw new InvalidDataException(order.Name); }
         protected void EnterLong(int i,int n,string name)
         {
-            if (Position.Quantity!=0 || (name.StartsWith("NX6") && n!=7)) throw new InvalidDataException("Long overlap or size");
+            if (Position.Quantity!=0 || n<1 || n>(name.StartsWith("NX6") ? 7 : 1) || bracket!=name)
+                throw new InvalidDataException("Long overlap, wrong size or stop missing before entry");
+            bracketQty=n;
+            stopLevel=TestPrice-stopTicks*.25;
             Buys.Add(clock); Fill(n,name,OrderAction.Buy,"");
+            if (!RejectEntry && !LoseStop) Acknowledge(name,"Stop loss",0,stopLevel);
         }
-        protected void ExitLong(int i,int n,string name,string from) { Fill(n,name,OrderAction.Sell,from); }
+        protected void ExitLong(int i,int n,string name,string from)
+        {
+            Fill(n,name,OrderAction.Sell,from);
+            Acknowledge(from,"Stop loss",0,stopLevel,OrderState.Cancelled);
+        }
         private void Fill(int n,string name,OrderAction side,string from)
         {
             var order = new Order { Name=name, OrderId=name+from, OrderAction=side, OrderState=OrderState.Filled,
                 Instrument=Instrument, FromEntrySignal=from };
             if (RejectEntry) { OnOrderUpdate(order,0,0,n,0,0,OrderState.Rejected,clock,ErrorCode.NoError,"reject"); return; }
-            OnOrderUpdate(order,0,0,n,n,TestPrice,OrderState.Filled,clock,ErrorCode.NoError,"");
+            OnOrderUpdate(order,0,name=="Stop loss" ? stopLevel : 0,n,n,TestPrice,OrderState.Filled,clock,ErrorCode.NoError,"");
             bool entry=side==OrderAction.Buy || side==OrderAction.SellShort;
             Position.MarketPosition = PositionAccount.MarketPosition = !entry ? MarketPosition.Flat :
                 side==OrderAction.Buy ? MarketPosition.Long : MarketPosition.Short;
@@ -212,6 +229,11 @@ namespace NinjaTrader.NinjaScript.Strategies
             Opens[i][0]=open; Closes[i][0]=close;
             Highs[i][0]=high;
             Lows[i][0]=low;
+            if (State==State.Realtime && Position.MarketPosition==MarketPosition.Long && TestPrice<=stopLevel && !LoseStop)
+            {
+                Stopped++;
+                Fill(bracketQty,"Stop loss",OrderAction.Sell,bracket);
+            }
             OnBarUpdate();
             if (State==State.Realtime)
                 OnMarketData(new MarketDataEventArgs { Time=end, Price=TestPrice, MarketDataType=MarketDataType.Last });
@@ -320,7 +342,7 @@ internal static class PlaybackHarness
         string[] actions=File.ReadAllLines(Path.Combine(run,"actions.csv"));
         Need(actions[2].EndsWith(",Contract,,0,"+contract),"Contract marker");
         string last=actions[actions.Length-1];
-        Need(last.Contains(",Finished,") && last.EndsWith(stress ?
+        Need(last.Contains(",Finished,") && last.Contains(stress ?
             "9/9 complete sessions | 9/9 simulated trades" : "2 complete sessions | 1 simulated trade"),"Coverage "+last);
         if (!stress) Need(Array.FindAll(actions,x=>x.Contains(",Session,")).Length==2,"Preload counted");
         foreach (string file in new string[] {"sessions","trades","events"})
