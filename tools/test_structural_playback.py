@@ -188,37 +188,6 @@ class PlaybackAudit(unittest.TestCase):
         self.alter('sessions',2,Contract='ES 03-27')
         self.assertTrue(self.audit()[0])
 
-    def test_es_initial_stop_and_volatile_skip(self):
-        self.playback_dates()
-        a=read(self.path,'actions')
-        times=[x['TimeET'] for x in a if x['Action']=='Queued']
-        k='20261201_1055'
-        buy='NX3B_'+k
-        xt='2026-12-01 10:56:15'
-        actions=[list(x.values()) for x in a[:2]]+[
-            ['', 'Risk','',80,'Protected1'],['','Armed','',0,'Playback101'],
-            [times[0],'Queued','',5000,'Asia high'],[times[0],'Buy',k,5000,'Asia high'],
-            [times[0],'InitialStop',k,80,'Ticks'],[times[1],'Queued','',5100,'Prior close'],
-            [times[1],'RiskSkip','20261202_1032',0,'Volatility']]
-        actions.extend(list(x.values()) for x in a if x['Action']=='Session')
-        save(self.path,'actions','TimeET Action Key Value Detail',actions+[['','Finished','',1,'']])
-        save(self.path,'rth','Date Minute Open High Low Close',[
-            [d,t,5000,5020 if t==575 and d.endswith('02') else 5001,4999,5000]
-            for d in ('2026-12-01','2026-12-02','2026-12-03') for t in range(571,961)])
-        save(self.path,'orders','Name State Qty Filled Stop Error FromEntry',[
-            [buy,'Filled',1,1,0,'NoError',''],['Stop loss','Working',1,0,4980,'NoError',buy],
-            ['Stop loss','Filled',1,1,4980,'NoError',buy]])
-        save(self.path,'fills','TimeET Name Side Qty Price FromEntry',[
-            [times[0],buy,'Buy',1,5000,''],[xt,'Stop loss','Sell',1,4979.75,buy]])
-        save(self.path,'native','Key Setup SignalET EntryET Entry ExitET Exit Reason Gross Net30 Marks',[
-            [k,'Asia high',times[0],times[0],5000,xt,4979.75,'Initial',-1012.50,-1042.50,5]])
-        errors,notes,rows,total=self.audit()
-        self.assertEqual((errors,len(rows),total),([],1,-1042.50))
-        self.assertTrue(notes)  # protected exit legitimately differs from the v1 reference
-        self.alter('orders',1,Stop=4979)
-        self.alter('orders',2,Stop=4979)
-        self.assertTrue(self.audit()[0])
-
     def test_custom_inspection(self):
         self.playback_dates()
         root=self.path.parent/'Playback'
