@@ -170,39 +170,7 @@ def compare(reference,run,phase=None):
            'incorrect reference arithmetic')
     expect([x['Action'] for x in actions if x['Action'] in ('Armed','Fault','Disabled','Finished','Incomplete')]==
            ['Armed','Finished'],'need one armed, completed run with no faults')
-    protected=any(a['Action']=='Risk' for a in actions)
-    original=expected
-    if protected:
-        expect([(a['Value'],a['Detail']) for a in actions if a['Action']=='Risk']==[('80','Protected1')],
-               'incorrect ES risk version')
-        skips=[a['Key'] for a in actions if a['Action']=='RiskSkip']
-        keys=[minute(x).strftime('%Y%m%d_%H%M') for x in original]
-        expect(skips==[k for k in keys if k in skips], 'unknown or duplicate ES risk exclusion')
-        expected=[x for k,x in zip(keys,original) if k not in skips]
-        count=len(expected)
-        if recorded==PLAYBACK:
-            from review_structural_playback import reduced, size
-            from collections import defaultdict
-            bars=defaultdict(dict)
-            for b in read(run,'rth'):
-                bars[b['Date']][int(b['Minute'])]=tuple(float(b[col])*4 for col in ('Open','High','Low','Close'))
-            actual={r['Key']:r for r in native}
-            pnl=defaultdict(float)
-            stopped=set()
-            for k,x in zip(keys,original):
-                d=x['Date']
-                hot=reduced(bars[d],int(x['Minute']))
-                allowed=size(hot,pnl[d],d in stopped,es=True)
-                expect(bool(allowed)==(k in actual),k+' ES entry violates risk policy')
-                if k in actual:
-                    pnl[d]+=float(actual[k]['Net30'])
-                    if actual[k]['Reason']=='Initial': stopped.add(d)
-        for row in orders+fills:
-            if row['Name']=='Stop loss':
-                owner=row.get('FromEntry','')
-                expect(owner.startswith('NX3B_'),'unmatched ES stop')
-                row['Name']='NX3S_'+owner[5:]
-    gates=[a for a in actions if a['Action'] not in ('Window','Contract','Risk')]
+    gates=[a for a in actions if a['Action'] not in ('Window','Contract')]
     # Phase 5 selection is startup metadata. It precedes the Playback101 gate.
     calendars=[i for i,a in enumerate(actions) if a['Action']=='Calendar']
     if calendars:
@@ -217,10 +185,7 @@ def compare(reference,run,phase=None):
     expect([x['Key'] for x in native]==wanted_keys,'native trade keys differ from the accepted signals')
     expect([x['Key'] for x in actions if x['Action']=='Buy']==wanted_keys,'entry requests differ')
     expect([(stamp(x['TimeET']),x['Detail']) for x in actions if x['Action']=='Queued']==
-           [(minute(row),row['Setup']) for row in original],'wrong signal queue')
-    if protected:
-        expect([(x['Key'],float(x['Value'])) for x in actions if x['Action']=='InitialStop']==
-               [(k,80) for k in wanted_keys],'missing or duplicated ES initial stop')
+           [(minute(row),row['Setup']) for row in expected],'wrong signal queue')
     expect(len(fills)==2*count,f'need {2*count} executions')
     expect([x['Side'] for x in fills]==['Buy','Sell']*count,'unexpected fill sequence')
     expect(all(int(x['Qty'])==1 and float(x['Price'])>0 for x in fills),'invalid fill price or size')
@@ -242,9 +207,8 @@ def compare(reference,run,phase=None):
         native_net+=pnl
         expect(pnl==float(n['Net30'])==float(n['Gross'])-30,k+' native arithmetic')
         buy='NX3B_'+k;stop='NX3S_'+k;sell='NX3X_'+k
-        reasons=('Initial','Trail','Time','Through','NoBid') if protected else ('Stop','Time','Through','NoBid')
-        expect(n['Reason'] in reasons,k+' unknown exit reason')
-        final=stop if n['Reason'] in ('Stop','Initial','Trail') else sell
+        expect(n['Reason'] in ('Stop','Time','Through','NoBid'),k+' unknown exit reason')
+        final=stop if n['Reason']=='Stop' else sell
         if final==sell:
             expect([a['Action'] for a in actions if a['Key']==k and a['Action']=='Sell']==['Sell'],
                    k+' missing or duplicate market exit')
@@ -260,17 +224,7 @@ def compare(reference,run,phase=None):
             expect(terminal and terminal[-1]['State']=='Filled' and int(terminal[-1]['Filled'])==1,
                    k+' no filled terminal order '+name)
         requests=[r for r in actions if r['Key']==k and r['Action'] in ('Place','Amend')]
-        if protected:
-            expected_orders.add(stop)
-            levels=[float(r['Value']) for r in requests]
-            expect(all(r['Action']=='Amend' for r in requests) and levels==sorted(set(levels))
-                   and all(x>entry for x in levels),k+' invalid long trail')
-            history=[o for o in orders if o['Name']==stop]
-            ack={float(o['Stop']) for o in history if o['State'] in ('Accepted','Working','Filled')}
-            expect({entry-20,*levels}<=ack,k+' missing ES initial or trailing stop')
-            expect(history and history[-1]['State']==('Filled' if final==stop else 'Cancelled'),
-                   k+' unresolved protective order')
-        elif requests:
+        if requests:
             expected_orders.add(stop)
             expect([r['Action'] for r in requests]==['Place']+['Amend']*(len(requests)-1),k+' stop instructions')
             levels=[float(r['Value']) for r in requests]

@@ -18,10 +18,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private StructuralReplay reference;
         private StructuralPlaybackWindow window;
         private PlaybackSlot slot;
-        private readonly StructuralRisk risk = new StructuralRisk();
-        private double dayNet;
-        private int refused;
-        private bool stopped, queuedReduced;
+        private Order workingStop;
         private DateTime queuedAt, asiaDate, priorDate, tickTime;
         private string queuedSetup, fault;
         private bool armed, stopping, partialSession;
@@ -94,7 +91,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (State == State.SetDefaults)
             {
                 Name = "NinjexEsStructuralPlayback";
-                Description = "Any quarterly ES chart on Playback101. Use playback dates or a test preset. Mandatory 20-point ES stop.";
+                Description = "Any quarterly ES chart on Playback101. Use playback dates or a test preset. No initial stop.";
                 Calculate = Calculate.OnBarClose;
                 EnablePlaybackOrders = PublishToMes = MatchPhase5Dates = false;
                 playbackWindow = global::Ninjex.ESResearch.PlaybackPeriod.PlaybackDates;
@@ -149,8 +146,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Open(path,"events",StructuralReplay.Events);
                     Open(path,"trades",StructuralReplay.Trades);
                     Open(path,"actions","TimeET,Action,Key,Value,Detail");
-                    Open(path,"orders","TimeET,Name,OrderId,State,Qty,Filled,Avg,Stop,Error,Comment,FromEntry");
-                    Open(path,"fills","TimeET,Name,ExecutionId,OrderId,Side,Qty,Price,FromEntry");
+                    Open(path,"orders","TimeET,Name,OrderId,State,Qty,Filled,Avg,Stop,Error,Comment");
+                    Open(path,"fills","TimeET,Name,ExecutionId,OrderId,Side,Qty,Price");
                     Open(path,"native","Key,Setup,SignalET,EntryET,Entry,ExitET,Exit,Reason,Gross,Net30,High,Low,Within,Marks");
                     if (window.FollowsPlayback)
                     {
@@ -179,7 +176,6 @@ namespace NinjaTrader.NinjaScript.Strategies
             else if (State == State.Realtime && reference != null)
             {
                 queuedSetup = null;
-                ActionLog(DateTime.MinValue,"Risk",StructuralRisk.EsTicks,StructuralRisk.Version);
                 armed = IsPlayback();
                 if (PublishToMes)
                 {
@@ -194,7 +190,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 {
                     captureOnly=true;
                     ActionLog(DateTime.MinValue,"Capturing",0,runId);
-                    Print(Name+" | Capturing ES for protected and Phase 5 comparison | No orders. No MES fills.");
+                    Print(Name+" | Capturing ES for Phase 5 comparison | No orders. No MES fills.");
                     return;
                 }
                 ActionLog(DateTime.MinValue,armed ? "Armed" : "Disabled",0,
@@ -202,7 +198,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (!armed && EnablePlaybackOrders && Account != null && Account.Name == "Playback101" &&
                     Account.Connection != null && Account.Connection.Options != null)
                     ActionLog(DateTime.MinValue,"Gate",0,Account.Connection.Options.Name+" "+Account.Connection.Status);
-                Print(Name+" | "+window.Id+(armed ? " | Armed only on Playback101. Mandatory 20-point ES stop." :
+                Print(Name+" | "+window.Id+(armed ? " | Armed only on Playback101. No initial stop." :
                     " | Shadow only. Check Enable Playback101 orders, account and Playback connection."));
             }
             else if (State == State.Terminated && files.Count != 0)
@@ -214,7 +210,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 {
                     if (reference != null) reference.Finish();
                     bool ok = wasArmed && slot == null && queuedSetup == null && fault == null && !partialSession &&
-                        window.HasCoverage(completeSessions,completed+refused,referenceTrades) && FlatAndClear();
+                        window.HasCoverage(completeSessions,completed,referenceTrades);
                     if (captureOnly)
                     {
                         bool saved=completeSessions>0 && !partialSession && fault==null;
@@ -235,11 +231,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                         return;
                     }
                     string status = ok ? "Finished" : "Incomplete";
-                    string summary = window.Summary(completeSessions,completed)+" | "+refused+" risk exclusions";
+                    string summary = window.Summary(completeSessions,completed);
                     if (skipped != 0) summary += " | "+skipped+" skipped (see actions)";
                     if (!wasArmed) summary += " | Orders were not armed";
                     if (partialSession) summary += " | Partial session";
-                    if (completed+refused != referenceTrades) summary += " | Completed sessions expected "+referenceTrades+" trades";
+                    if (completed != referenceTrades) summary += " | Completed sessions expected "+referenceTrades+" trades";
                     if (fault != null || slot != null || queuedSetup != null)
                         summary += " | "+(fault ?? (slot == null ? queuedSetup : slot.State.ToString()));
                     ActionLog(tickTime,status,completed,summary);
@@ -304,9 +300,6 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
             activeDay = end.Date;
-            if (slot!=null || queuedSetup!=null) throw new InvalidDataException("Unresolved ES exposure at open.");
-            dayNet=0;
-            stopped=false;
             if (window.FollowsPlayback) shorts = new StructuralShorts(reference.FrozenAsiaHigh,reference.OvernightTicks);
             if (publisher != null) publisher.Send(end,"Begin",contract,reference.FrozenAsiaHigh);
         }
@@ -356,7 +349,6 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (!armed) return;
             queuedAt = day.AddMinutes(int.Parse(f[2],Inv));
             queuedSetup = f[4];
-            queuedReduced = risk.Reduced;
             ActionLog(queuedAt,"Queued",double.Parse(f[5],Inv),queuedSetup);
         }
 
@@ -378,8 +370,6 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if (publisher != null) publisher.Beat(end);
                     if (t>=571 && t<=960 && selectedDay!=end.Date) SelectDay(end);
                 }
-                if (liveMinute && activeDay==end.Date && t>=571 && t<=960)
-                    risk.Minute(t,Highs[i][0],Lows[i][0]);
                 minuteCore = null;
                 // Finish() reports the session inside the 16:00 reference call.
                 bool record=liveMinute && window.FollowsPlayback && (armed || captureOnly || publisher!=null)
@@ -394,7 +384,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     {
                         if (publisher!=null)
                         {
-                            publisher.Send(end,"Signal",setup,Closes[i][0],risk.Reduced);
+                            publisher.Send(end,"Signal",setup,Closes[i][0]);
                             ActionLog(end,"PublishedSignal",Closes[i][0],setup);
                         }
                         signalsSent++;
@@ -424,7 +414,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         private bool FlatAndClear()
         {
-            if (Account == null || Position == null || Position.MarketPosition != MarketPosition.Flat ||
+            if (Position.MarketPosition != MarketPosition.Flat ||
                 PositionAccount == null || PositionAccount.MarketPosition != MarketPosition.Flat) return false;
             lock (Account.Orders)
                 foreach (var order in Account.Orders)
@@ -449,26 +439,18 @@ namespace NinjaTrader.NinjaScript.Strategies
                     active.Last(e.Time,e.Price);
                     var request = active.Next(e.Time,GetCurrentBid(0));
                     if (request != PlaybackSlot.Request.None) Dispatch(active,request,e.Time);
+                    // Cancellation may have been acknowledged synchronously. Otherwise
+                    // the next Last event handles the exit or a fill wins the race.
+                    if (fault == null && slot == active && active.State == PlaybackSlot.Phase.ReadySell)
+                        Dispatch(active,active.Next(e.Time,0),e.Time);
                 }
                 if (slot != null || fault != null || queuedSetup == null || e.Time < queuedAt) return;
-                if (!window.Includes(e.Time) || e.Time >= queuedAt.AddMinutes(1))
-                    throw new InvalidOperationException("Expired ES signal or unresolved previous exit.");
-                // A timed exit can fill before its managed stop cancellation is visible.
-                if (!FlatAndClear()) return;
-                if (StructuralRisk.LongSize(true,queuedReduced,dayNet,stopped)==0)
-                {
-                    Row("actions",Stamp(queuedAt),"RiskSkip",queuedAt.ToString("yyyyMMdd_HHmm",Inv),dayNet,
-                        stopped ? "Initial stop" : queuedReduced ? "Volatility" : "Daily budget");
-                    refused++;
-                    queuedSetup=null;
-                    return;
-                }
+                if (!window.Includes(e.Time) || e.Time >= queuedAt.AddMinutes(1) || !FlatAndClear())
+                    throw new InvalidOperationException("Stale signal, non-flat account or working order.");
                 slot = new PlaybackSlot(queuedAt,queuedSetup);
                 queuedSetup = null;
                 ActionLog(e.Time,"Buy",e.Price,slot.Setup);
                 if (!IsPlayback()) throw new InvalidOperationException("Entry gate lost.");
-                ActionLog(e.Time,"InitialStop",StructuralRisk.EsTicks,"Ticks");
-                SetStopLoss("NX3B_"+slot.Key,CalculationMode.Ticks,StructuralRisk.EsTicks,false);
                 EnterLong(0,1,"NX3B_"+slot.Key);
             }
             catch (Exception ex) { Fail(ex.Message); }
@@ -484,10 +466,19 @@ namespace NinjaTrader.NinjaScript.Strategies
             ActionLog(time,request.ToString(),s.Stop,s.Reason ?? "");
             switch (request)
             {
+                case PlaybackSlot.Request.Place:
+                    ExitLongStopMarket(0,true,1,s.Stop,"NX3S_"+s.Key,entryName);
+                    break;
                 case PlaybackSlot.Request.Amend:
-                    SetStopLoss(entryName,CalculationMode.Price,s.Stop,false);
+                    if (workingStop == null) throw new InvalidOperationException("Missing stop to amend.");
+                    ChangeOrder(workingStop,1,0,s.Stop);
+                    break;
+                case PlaybackSlot.Request.Cancel:
+                    if (workingStop == null) throw new InvalidOperationException("Missing stop to cancel.");
+                    CancelOrder(workingStop);
                     break;
                 case PlaybackSlot.Request.Sell:
+                    if (workingStop != null) throw new InvalidOperationException("Stop still active.");
                     ExitLong(0,1,"NX3X_"+s.Key,entryName);
                     break;
                 default: throw new InvalidOperationException("Unexpected request.");
@@ -500,27 +491,29 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (order == null || files.Count == 0) return;
             try
             {
-                Row("orders",Stamp(time),order.Name,order.OrderId,orderState,quantity,filled,averageFillPrice,stopPrice,error,comment,order.FromEntrySignal);
+                Row("orders",Stamp(time),order.Name,order.OrderId,orderState,quantity,filled,averageFillPrice,stopPrice,error,comment);
                 // StopCancelClose owns rejection shutdown. Do not issue a competing close.
                 if (orderState == OrderState.Rejected) stopping = true;
                 if (error != ErrorCode.NoError || orderState == OrderState.Rejected || orderState == OrderState.Unknown)
                 { Fail("Order error "+order.Name+" "+orderState+" "+error+" "+comment); return; }
                 if (stopping || fault != null) return;
-                if (order.Name=="Stop loss")
-                {
-                    // Late automatic cancellations can follow an already booked timed exit.
-                    if (orderState==OrderState.Cancelled &&
-                        (slot==null || order.FromEntrySignal!="NX3B_"+slot.Key)) return;
-                    if (slot==null || order.FromEntrySignal!="NX3B_"+slot.Key || quantity!=1)
-                        throw new InvalidOperationException("Unmatched ES protection.");
-                    if (orderState==OrderState.Cancelled) slot.Cancelled();
-                    if (orderState==OrderState.Working || orderState==OrderState.Accepted)
-                        slot.Acknowledge(stopPrice);
-                    return;
-                }
                 if (slot == null || quantity != 1 || !order.Name.EndsWith("_"+slot.Key,StringComparison.Ordinal))
                     throw new InvalidOperationException("Unmatched order or quantity.");
-                if (orderState == OrderState.Cancelled) Fail("Market order cancelled.");
+                if (order.Name == "NX3S_"+slot.Key)
+                {
+                    if (orderState == OrderState.Cancelled)
+                    {
+                        workingStop = null;
+                        slot.Cancelled();
+                    }
+                    else if (orderState == OrderState.Filled) workingStop = null;
+                    else if (orderState == OrderState.Working || orderState == OrderState.Accepted)
+                    {
+                        workingStop = order;
+                        slot.Acknowledge(stopPrice);
+                    }
+                }
+                else if (orderState == OrderState.Cancelled) Fail("Market order cancelled.");
             }
             catch (Exception ex) { Fail(ex.Message); }
         }
@@ -534,7 +527,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (execution == null || execution.Order == null) throw new InvalidOperationException("Unnamed execution.");
                 string name = execution.Order.Name;
                 var side = execution.Order.OrderAction;
-                Row("fills",Stamp(time),name,executionId,orderId,side,quantity,price,execution.Order.FromEntrySignal);
+                Row("fills",Stamp(time),name,executionId,orderId,side,quantity,price);
                 if (stopping || fault != null) return;
                 var s = slot;
                 if (s == null || quantity != 1) throw new InvalidOperationException("Unexpected fill quantity or duplicate.");
@@ -544,15 +537,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if (completed == 0) Print(Name+" | "+window.Id+" | First Playback101 fill | "+s.Key);
                     return;
                 }
-                bool stopFill = name=="Stop loss" && execution.Order.FromEntrySignal=="NX3B_"+s.Key;
-                if (side != OrderAction.Sell || (!stopFill && name != "NX3X_"+s.Key))
+                bool stopped = name == "NX3S_"+s.Key;
+                if (side != OrderAction.Sell || (!stopped && name != "NX3X_"+s.Key))
                     throw new InvalidOperationException("Unmatched exit.");
-                s.Sell(stopFill,price);
+                s.Sell(stopped,price);
                 double gross = (price-s.Entry)*50;
                 Row("native",s.Key,s.Setup,Stamp(s.Signal),Stamp(s.Opened),s.Entry,Stamp(time),price,
                     s.Reason,gross,gross-30,s.High,s.Low,s.Within,s.Marks);
-                dayNet+=gross-30;
-                stopped=stopped || s.Reason=="Initial" || dayNet<=-StructuralRisk.DailyLimit;
+                workingStop = null;
                 slot = null;
                 completed++;
             }

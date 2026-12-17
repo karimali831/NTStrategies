@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from check_mes_structural_playback import calendar, publisher, compare_proxy, report_proxy
-from review_structural_playback import review, simulate, size
+from review_structural_playback import review, simulate
 
 
 class Review(unittest.TestCase):
@@ -51,61 +51,6 @@ class Review(unittest.TestCase):
 
     def calc(self):
         return simulate('2026-09-29','ES 12-26',self.rows)
-
-    def protected(self, **options):
-        return [r.trade for r in simulate('2026-09-29','ES 12-26',self.rows,protected=True,**options)]
-
-    def test_initial_stop_lock_and_gap(self):
-        self.rows[4]['Setup']='Asia high'
-        self.rows[64]['Setup']='Prior close'
-        self.rows[7]['Low']=4968
-        self.assertEqual([('Initial',-1148,128)],[(t.Reason,t.Net,t.StopTicks) for t in self.protected()])
-        self.assertEqual(2,len(self.calc()))  # the frozen control ignores the intrabar low
-        self.rows[7].update(Open=4958,Low=4958)
-        gap,=self.protected()
-        self.assertEqual((True,4958,-1498),(gap.Gap,gap.Exit,gap.Net))
-
-    def test_risk_uses_completed_signal_minutes_only(self):
-        self.rows[4]['Setup']='Asia high'
-        self.rows[64]['Setup']='Prior close'
-        self.rows[5]['High']=5015
-        self.assertEqual([7,7],[t.Qty for t in self.protected()])
-        self.rows[4]['High']=5014  # 15 points, rolling window only
-        self.assertEqual([2,7],[t.Qty for t in self.protected()])
-        self.rows[4]['High']=5019  # 20 points, reduced for entire session
-        self.assertEqual([2,2],[t.Qty for t in self.protected()])
-        self.assertEqual([],self.protected(expanded=False,es=True))
-
-    def test_es_diagnostic_stop(self):
-        self.rows[4]['Setup']='Asia high'
-        self.rows[6]['Low']=4980
-        trade,=self.protected(expanded=False,es=True)
-        self.assertEqual((1,'Initial',80,-1030),(trade.Qty,trade.Reason,trade.StopTicks,trade.Net))
-        self.assertEqual('60m',self.protected()[0].Reason)
-
-    def test_short_pnl_reduces_long_risk_budget(self):
-        self.rows[4]['Setup']='AH_F'
-        self.rows[5]['High']=5012
-        self.rows[64]['Setup']='Prior close'
-        short,core=self.protected()
-        self.assertEqual((-256,6),(short.Net,core.Qty))
-        small_short,small_core=self.protected(small=True)
-        self.assertEqual((-128,2),(small_short.Net,small_core.Qty))
-        self.assertEqual(3,self.protected(expanded=False,small=True)[0].Qty)
-        self.rows[64]['High']=5014
-        self.assertEqual(1,self.protected(small=True)[1].Qty)
-        self.rows[64]['High']=5001
-        self.assertEqual(7,self.protected(expanded=False)[0].Qty)
-        self.assertEqual([0,1,6,7],[size(False,x) for x in (-1236.01,-1236,-252.01,-252)])
-        self.assertEqual(0,size(False,500,stopped=True))
-
-    def test_partial_needs_explicit_permission_and_complete_trade_window(self):
-        self.rows[4]['Setup']='Asia high'
-        del self.rows[65:]
-        self.assertRaisesRegex(ValueError,'Incomplete ES',self.protected)
-        self.assertEqual(1,len(self.protected(partial=True)))
-        self.rows.pop()
-        self.assertRaisesRegex(ValueError,'position window',self.protected,partial=True)
 
     def test_short_then_core(self):
         self.rows[4]['Setup']='AH_F'
