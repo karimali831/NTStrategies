@@ -135,12 +135,12 @@ internal static class CheckPhase6
                 var at=d.AddMinutes(t);
                 // Two reservations on the loss day. Only native prices cross the daily limit.
                 es.Custom(at,false,5000,t==575 ? 5011 : 5001,4999,n==1 && t==636 ? 5001 : 5000);
-                mes.TestPrice=n==1 && t>=635 ? 4960 : 5000;
+                mes.TestPrice=n==1 && t>=590 ? 4968 : 5000;
                 mes.Bar(at,false,5001);
             }
         }
         mes.SetState(State.Terminated); es.SetState(State.Terminated);
-        Need(mes.Buys.Count==2 && mes.Buys[1].Date==D.AddDays(2),"native core lock or next day reset");
+        Need(mes.Stopped==1 && mes.Buys.Count==2 && mes.Buys[1].Date==D.AddDays(2),"native core lock or next day reset");
         Need(es.Output.Exists(v=>v.Contains("3 ES signals")) && mes.Output.Exists(v=>v.Contains("Finished | 2 complete")),
             "lost core signal on locked day");
     }
@@ -161,7 +161,33 @@ internal static class CheckPhase6
 
         DateTime at=D.AddMinutes(575);
         var sig=new StructuralPipe.Message(at,"Signal","Asia high",5000);
-        var trade=new StructuralMesTrade(sig,at);
+        Need(StructuralRisk.LongSize(false,false,0,false)==7 &&
+            StructuralRisk.LongSize(false,true,0,false)==2 &&
+            StructuralRisk.LongSize(false,false,-256,false)==6 &&
+            StructuralRisk.LongSize(false,false,-1236,false)==1 &&
+            StructuralRisk.LongSize(false,false,-1237,false)==0 &&
+            StructuralRisk.LongSize(false,false,400,true)==0 &&
+            StructuralRisk.LongSize(true,true,0,false)==0 &&
+            StructuralRisk.LongSize(true,false,-370,false)==1 &&
+            StructuralRisk.LongSize(true,false,-371,false)==0,"size, stop lock and daily allowance");
+        var risk=new StructuralRisk();
+        for (int t=571;t<=575;t++) risk.Minute(t,5000,4980);
+        for (int t=576;t<=580;t++) risk.Minute(t,5000,4999);
+        Need(risk.Reduced,"opening range");
+        for (int t=571;t<=575;t++) risk.Minute(t,5000,4985);
+        Need(risk.Reduced,"rolling range");
+        for (int t=576;t<=580;t++) risk.Minute(t,5000,4999);
+        Need(!risk.Reduced,"old rolling range");
+        Reject(()=>risk.Minute(582,5000,4999));
+        var missing=new StructuralMesTrade(sig,at,7);
+        missing.Enter(at,7,5100);
+        Reject(()=>missing.Check(at.AddSeconds(2)));
+        missing.StopAck=5068;
+        missing.StopSize=6;
+        Reject(()=>missing.Check(at.AddSeconds(2)));
+        missing.StopSize=7;
+        missing.Check(at.AddSeconds(2));
+        var trade=new StructuralMesTrade(sig,at,7);
         trade.Enter(at,3,5100); trade.Enter(at,4,5100);
         trade.Last(at.AddSeconds(1),5119.75);
         trade.Complete(at.AddMinutes(1),5150);
@@ -174,7 +200,7 @@ internal static class CheckPhase6
         trade.Exit(at.AddMinutes(3),2,5113);
         Need(trade.Value(4000)==467.5,"partial exit value");
         Reject(()=>trade.Exit(at.AddMinutes(3),1,5100));
-        var shortLeg=new StructuralMesTrade(new StructuralPipe.Message(at,"Signal","AH_F",1),at);
+        var shortLeg=new StructuralMesTrade(new StructuralPipe.Message(at,"Signal","AH_F",1),at,4);
         shortLeg.Enter(at,4,5000);
         Reject(()=>shortLeg.Check(at.AddSeconds(10)));
         var pipe=StructuralPipe.Publish("ES 12-26","test",false);

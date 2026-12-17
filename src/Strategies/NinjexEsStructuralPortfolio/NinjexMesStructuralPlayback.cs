@@ -64,7 +64,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (State==State.SetDefaults)
             {
                 Name="NinjexMesStructuralPlayback";
-                Description="Paired ES signals on Playback101 only. Seven MES core has no initial stop. Optional four MES shorts.";
+                Description="Paired ES signals on Playback101 only. Protected longs of 1-7 MES with mandatory 32-point stops. Optional four MES shorts.";
                 Calculate=Calculate.OnBarClose;
                 EnablePlaybackOrders=false;
                 IncludeShorts=true;
@@ -81,6 +81,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             else if (State==State.Configure)
             {
                 AddDataSeries(BarsPeriodType.Minute,1);
+                StopTargetHandling=StopTargetHandling.ByStrategyPosition;
                 StartBehavior=StartBehavior.WaitUntilFlat;
                 SetOrderQuantity=SetOrderQuantity.Strategy;
                 IsExitOnSessionCloseStrategy=false;
@@ -113,6 +114,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Open(path,"native","Key,Setup,SignalET,EntryET,Entry,ExitET,Exit,Reason,Qty,Side,Gross,Fees,Net,High,Low,Within,Marks,CumulativeNet,MaxOpenDD");
                     Open(path,"sessions","Date,Contract,Status,MesMinutes,Longs,Shorts,CoreNet,DailyNet,CumulativeNet,MaxOpenDD");
                     Log(now,"Contract","",0,contract);
+                    Log(now,"Risk","",StructuralRisk.MesTicks,StructuralRisk.Version);
                     Log(now,"Mode","",0,IncludeShorts ? "Expanded" : "Baseline");
                     Print(Name+" | "+contract+" | "+path);
                 }
@@ -134,7 +136,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Log(now,"Calendar","",0,pipe.Study ? "Phase5" : "PlaybackDates");
                     Log(now,"Armed","",0,"Playback101");
                     Print(Name+" | Paired "+pipe.Symbol+" -> "+contract+" | Playback101 only | "+
-                        (IncludeShorts ? "7 long / 4 short" : "7 long only")+" | No initial long stop.");
+                        (IncludeShorts ? "1-7 long / 4 short" : "1-7 long only")+" | Mandatory 32-point long stop.");
                     armed=true;
                 }
                 catch (Exception ex) { Fault(ex.Message); throw; }
@@ -331,21 +333,23 @@ namespace NinjaTrader.NinjaScript.Strategies
         private void StartTrade(StructuralPipe.Message m,double last)
         {
             pending=null;
-            if (!m.Short && locked)
+            double dayNet=net-startNet;
+            int qty=m.Short ? 4 : StructuralRisk.LongSize(false,m.Reduced,dayNet,locked);
+            if (qty==0)
             {
-                Log(now,"DailyLock",m.Key,daily,m.Detail);
+                Log(now,"DailyLock",m.Key,dayNet,locked ? "Stopped" : "Daily budget");
                 return;
             }
             if (!Gate() || pipe.Closed) throw new InvalidOperationException("Entry gate lost.");
-            var s=new StructuralMesTrade(m,now);
+            var s=new StructuralMesTrade(m,now,qty);
             trade=s;
             booked++;
             Log(now,"Submit",m.Key,last,s.Name);
+            // Install the managed stop before entry, including for synchronous Playback fills.
+            Log(now,"InitialStop",m.Key,s.StopTicks,m.Short ? "Short" : m.Reduced ? "Reduced" : "Normal");
+            SetStopLoss(s.Name,CalculationMode.Ticks,s.StopTicks,false);
             if (s.Short)
             {
-                // Managed brackets are installed per entry signal before the order.
-                // They are OCO and automatically retire on a time or priority exit.
-                SetStopLoss(s.Name,CalculationMode.Ticks,48,false);
                 SetProfitTarget(s.Name,CalculationMode.Ticks,72);
                 EnterShort(0,s.Qty,s.Name);
             }
@@ -360,7 +364,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Mark(s.Value(price));
             }
             s.Check(now);
-            if (s.Filled!=s.Qty || s.ExitRequested || s.Exited>0) return;
+            if (s.Filled!=s.Qty || s.ExitRequested || s.Exited>0 || !s.Covered) return;
             string reason=now>=s.Deadline ? "Time" : s.Short && pending!=null ? "Yield" : null;
             bool amend=!s.Short && s.Desired>s.Requested;
             if (reason==null && !amend) return;
@@ -410,13 +414,21 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (s==null || order.FromEntrySignal!=s.Name) return;
                 if (orderState==OrderState.Accepted || orderState==OrderState.Working)
                 {
-                    if (order.Name=="Stop loss") s.StopAck=stopPrice;
+                    if (order.Name=="Stop loss")
+                    {
+                        s.StopAck=stopPrice;
+                        s.StopSize=quantity;
+                    }
                     if (order.Name=="Profit target") s.TargetAck=limitPrice;
                 }
                 if (orderState==OrderState.Cancelled && !s.ExitRequested && s.Exited==0)
                 {
                     // Allow the sibling fill of an OCO pair to arrive before the next check.
-                    if (order.Name=="Stop loss") s.StopAck=0;
+                    if (order.Name=="Stop loss")
+                    {
+                        if (!s.Short && s.Filled>0) throw new InvalidOperationException("Long stop cancelled during trade.");
+                        s.StopAck=0;
+                    }
                     if (order.Name=="Profit target") s.TargetAck=0;
                 }
             }
@@ -445,7 +457,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 if (order.FromEntrySignal!=s.Name || order.OrderAction!=(s.Short ? OrderAction.BuyToCover : OrderAction.Sell))
                     throw new InvalidOperationException("MES exit side or entry tag mismatch.");
-                if (order.Name=="Stop loss" && (s.Short || s.Requested>0)) s.Reason=s.Short ? "Stop" : "Trail";
+                if (order.Name=="Stop loss")
+                    s.Reason=s.Short ? "Stop" : s.StopAck>s.Entry ? "Trail" : "Initial";
                 else if (s.Short && order.Name=="Profit target") s.Reason="Target";
                 else if (!s.ExitRequested || order.Name!="NX6X_"+s.Signal.Key)
                     throw new InvalidOperationException("Unexpected MES exit.");
@@ -456,7 +469,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                 net+=result;
                 Mark(0);
                 if (s.Short) { dayShorts++; shorts++; }
-                else { daily+=result; locked=locked || daily<=-1400; dayLongs++; longs++; }
+                else
+                {
+                    daily+=result;
+                    locked=locked || s.Reason=="Initial" || net-startNet<=-StructuralRisk.DailyLimit;
+                    dayLongs++; longs++;
+                }
                 Row("native",s.Signal.Key,s.Signal.Detail,Stamp(s.Signal.At),Stamp(s.Opened),s.Entry,Stamp(time),
                     s.AverageExit,s.Reason,s.Qty,s.Short ? "Short" : "Long",gross,fees,result,
                     s.High,s.Low,s.Within,s.Marks,net,openDraw);
@@ -474,7 +492,19 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal readonly string Name;
         internal readonly DateTime Deadline;
         internal DateTime WaitSince, Opened;
-        internal int Filled, Exited, Marks;
+        internal int Filled, Exited, Marks, StopSize;
+        internal int StopTicks { get { return Short ? StructuralRisk.ShortTicks : StructuralRisk.MesTicks; } }
+        internal bool Covered
+        {
+            get
+            {
+                if (Filled<=0 || StopSize!=Filled || StopAck<=0) return false;
+                if (Requested>0) return StopAck==Requested;
+                // The aggregate order rounds a fractional average fill to the nearest tick.
+                double expected=Entry+(Short ? 1 : -1)*StopTicks*.25;
+                return Math.Abs(StopAck-expected)<.25 && (!Short || TargetAck>0);
+            }
+        }
         internal double High, Low, Within, Desired, Requested, StopAck, TargetAck;
         internal bool ExitRequested;
         internal string Reason;
@@ -483,11 +513,13 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal double Entry { get { return entrySum/Filled; } }
         internal double AverageExit { get { return exitSum/Exited; } }
 
-        internal StructuralMesTrade(StructuralPipe.Message signal,DateTime now)
+        internal StructuralMesTrade(StructuralPipe.Message signal,DateTime now,int quantity)
         {
             Signal=signal;
             Short=signal.Short;
-            Qty=Short ? 4 : 7;
+            if (Short ? quantity!=4 : quantity<1 || quantity>(signal.Reduced ? 2 : 7))
+                throw new InvalidOperationException("Invalid risk size.");
+            Qty=quantity;
             Name=(Short ? "NX6S_" : "NX6L_")+signal.Key;
             WaitSince=now;
             lastEnd=signal.At;
@@ -538,9 +570,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal void Check(DateTime time)
         {
             if (time>=Deadline.AddMinutes(1)) throw new InvalidDataException("Stale MES position.");
-            bool waiting=Filled!=Qty || ExitRequested || Exited!=0 ||
-                (Short ? StopAck<=0 || TargetAck<=0 : Requested>0 && StopAck!=Requested);
-            if (waiting && time>=WaitSince.AddSeconds(10))
+            bool missing=Filled>0 && !ExitRequested && Exited==0 && !Covered;
+            if (missing && time>=WaitSince.AddSeconds(2))
+                throw new InvalidDataException("Missing MES stop, incorrect size or price, or missing target.");
+            if ((Filled!=Qty || ExitRequested || Exited!=0) && time>=WaitSince.AddSeconds(10))
                 throw new InvalidDataException("MES order, bracket acknowledgement or fill timed out.");
         }
         internal void Exit(DateTime time,int n,double price)
