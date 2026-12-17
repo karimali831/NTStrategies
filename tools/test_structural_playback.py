@@ -159,6 +159,28 @@ class PlaybackAudit(unittest.TestCase):
         rows.append(actions[-1].values())
         save(self.path,'actions','TimeET Action Key Value Detail',rows)
 
+    def test_phase5_calendar_before_arming(self):
+        self.playback_dates()
+        # October 1, 2 and 5 are consecutive study dates for ES 12-26.
+        for folder in (self.ref,self.path):
+            for path in folder.glob('*.csv'):
+                text=path.read_text().replace('2026-12-03','2026-10-05').replace('2026-12-','2026-10-')
+                path.write_text(text.replace('202612','202610'))
+        actions=read(self.path,'actions')
+        def with_header(extra):
+            rows=[list(r.values()) for r in actions]
+            rows[2:2]=extra
+            save(self.path,'actions',' '.join(actions[0]),rows)
+        marker=['','Calendar','',0,'Phase5']
+        with_header([marker])
+        errors,notes,rows,total=self.audit()
+        self.assertEqual((errors,notes,len(rows),total),([],[],2,1190.))
+        self.alter('actions',3,Detail='Sim101')
+        self.assertTrue(self.audit()[0])
+        for extra in ([marker,marker],[['','Calendar','',0,'Bad']]):
+            with_header(extra)
+            self.assertTrue(self.audit()[0])
+
     def test_playback_dates(self):
         self.playback_dates()
         errors,notes,rows,total=compare(self.ref,self.path,'PlaybackDates')

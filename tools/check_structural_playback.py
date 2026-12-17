@@ -171,6 +171,13 @@ def compare(reference,run,phase=None):
     expect([x['Action'] for x in actions if x['Action'] in ('Armed','Fault','Disabled','Finished','Incomplete')]==
            ['Armed','Finished'],'need one armed, completed run with no faults')
     gates=[a for a in actions if a['Action'] not in ('Window','Contract')]
+    # Phase 5 selection is startup metadata. It precedes the Playback101 gate.
+    calendars=[i for i,a in enumerate(actions) if a['Action']=='Calendar']
+    if calendars:
+        expect(recorded==PLAYBACK and calendars==[2] and actions[1]['Action']=='Contract'
+               and actions[2]['Detail']=='Phase5', 'unexpected study calendar marker')
+        if gates[0]['Action']=='Calendar':
+            gates=gates[1:]
     expect(gates and gates[0]['Action']=='Armed' and gates[0]['Detail']=='Playback101' and
            gates[-1]['Action']=='Finished' and float(gates[-1]['Value'])==count,
            f'need Playback101 and a completed {count}-trade {recorded} run')

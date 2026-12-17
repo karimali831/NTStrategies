@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from check_mes_structural_playback import calendar, publisher, compare_proxy, report_proxy
-from review_structural_playback import simulate
+from review_structural_playback import review, simulate
 
 
 class Review(unittest.TestCase):
@@ -21,6 +21,18 @@ class Review(unittest.TestCase):
         self.assertNotIn('2026-10-12',ds)
         self.assertIn('2026-07-14',calendar('MES 09-26'))
         self.assertRaises(ValueError,calendar,'MES 03-27')
+
+    def test_full_es_reports_missing_first_capture(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            with (path/'actions.csv').open('w', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerows([['TimeET','Action','Detail'], ['', 'Window', 'PlaybackDates'],
+                                  ['', 'Contract', 'ES 12-26'], ['', 'Calendar', 'Phase5']])
+                writer.writerows([day, 'Session', 'Complete'] for day in calendar('MES 12-26')[1:])
+                writer.writerow(['', 'Finished', ''])
+            with self.assertRaisesRegex(ValueError, '40/41.*2026-09-15'):
+                review(path, full=True)
 
     def test_pair_identification(self):
         root=Path('logs')
