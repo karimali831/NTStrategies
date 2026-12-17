@@ -1,10 +1,10 @@
 # ES structural portfolio
 
-**Start here for [Phase 6 long replay, the paired ES/MES settings and the 13-expiry run schedule](LONG-REPLAY.md).** Use NinjexMesStructuralPlayback on a second matching chart for seven-MES longs with optional four-MES shorts. For ES-only comparison use the capture mode in that guide. The steps below describe the original one-ES control.
+**Start here for [Phase 6 long replay, the paired ES/MES settings and the 13-expiry run schedule](LONG-REPLAY.md).** Use NinjexMesStructuralPlayback on a second matching chart for variable-size MES longs and optional shorts. For ES-only comparison use the capture mode in that guide. The steps below describe the protected one-ES diagnostic.
 
 Use `NinjexEsStructuralPortfolio` for the frozen 1.0.0 reference. It writes simulated trades and never sends orders. Use **NinjexEsStructuralPlayback** on any dated quarterly ES chart with **Playback101 only**. New instances follow the Playback dates by default. The order switch defaults to off.
 
-**The original ES long has no initial stop.** A completed minute must establish at least 20 ES points of favourable movement from the fill before the first protective order can be requested. The stop locks in half the peak gain, rounded down to a whole tick. Before activation a long can remain unprotected until the one-hour deadline. The test does not enforce an account drawdown limit.
+**All Playback101 entries require an initial stop.** The one-ES diagnostic uses an 80-tick stop, skips wide-range signals and reserves $1,030 of session loss capacity per entry including $30 in modeled costs. The long trail locks two thirds of peak gain after a completed minute reaches +20 points. An initial stop blocks further longs for the session. The original uncapped long exists only in the order-free reference and offline comparison. See [risk settings and replay checks](LONG-REPLAY.md) for MES sizes and limitations.
 
 ## Prepare
 
@@ -28,15 +28,15 @@ Leave Publish signals to MES off for the one-ES control. Use an unmerged ES cont
 4. Select **Enable Playback101 orders** and the separate **Enabled** checkbox. Check **New → NinjaScript Output** for the window, actual expiry, run directory and **Armed only on Playback101**. A shadow run writes logs without sending orders.
 5. Continue without seeking, reloading or switching accounts. After 16:05 ET on the last test day, check that Playback101 is flat with no working orders. Disable the strategy **before copying the folder** so the final status is recorded. For another expiry, start a new instance on that chart.
 
-| Playback window | Benchmark chart | Playback start at 00:00 ET | Scored sessions in 2025 | First expected entry key |
+| Playback window | Benchmark chart | Playback start at 00:00 ET | Scored sessions in 2025 | First reference signal |
 |---|---|---|---|---|
 | Phase3A | ES 06-25 | 31 March | 1–2 April | `20250401_1055` |
 | Phase3B | ES 06-25 | 18 March | 19 March–11 April | `20250319_0935` |
 | Phase3C | ES 03-25 | 27 February | 28 February–12 March | `20250228_1005` |
 
-For Phase3C look for `3C | First Playback101 fill | 20250228_1005` on 28 February at 10:05 ET. On shutdown expect `3C | Finished | 9/9 complete sessions | 9/9 simulated trades`. The 7 March prior-close signal at 10:17 ET is blocked by the 09:50 Asia high trade.
+The keys and counts in the two preset tables belong to the original reference. Risk exclusions can change the first executed key and reduce the number of fills. For example, the 7 March prior-close signal at 10:17 ET remains blocked by the 09:50 Asia high reservation even if the earlier position closes early. In a protected preset, closed trades plus risk exclusions must reconcile to the original signal count.
 
-**PlaybackDates** reports observed complete playback sessions and actual closed trades, including days with no signals. Historical preload stays in the reference CSVs but is excluded from this count. An interrupted session, a fault or an unmatched trade count requires review. Each preset also checks its benchmark session and trade totals at shutdown. Those totals never drive entries.
+**PlaybackDates** reports observed complete playback sessions and actual closed trades, including days with no signals. Historical preload stays in the reference CSVs but is excluded from this count. An interrupted session, a fault or an unmatched trade count requires review. Each preset checks its benchmark session and signal totals at shutdown. Those totals never drive entries.
 
 ## Find a run
 
@@ -65,10 +65,10 @@ $run = Join-Path $playback '3C\ES_03-25\<playback-run>'
 python -B .\tools\check_structural_playback.py $run --reference $reference --phase 3C
 ```
 
-| Phase | Complete sessions | Signals accepted | Blocked overlaps | One-contract executions |
+| Phase | Complete sessions | Signals accepted | Blocked overlaps | Original executions |
 |---|---:|---:|---:|---:|
 | 3A | 2 | 2 | 1 | 4 |
 | 3B | 18 | 11 | 1 | 22 |
 | 3C | 9 | 9 | 1 | 18 |
 
-The checker separates stop instructions by signal, including both 11 April trades. It checks order states, timestamps and fill prices using a fixed $30 round-trip allowance. Keep runs with fill differences for review. Passing only verifies this simulation, with no assurance about live fills or drawdown compliance.
+The checker separates stop instructions by signal, including both 11 April trades. It checks order states, timestamps and fill prices using a fixed $30 round-trip allowance. The original reference and protected orders have different exits by design. Review messages compare against the original v1 exits. Use the MES checker in the linked guide for paired runs. Keep runs with fill differences for review. Passing only verifies this simulation, with no assurance about live fills or drawdown compliance.

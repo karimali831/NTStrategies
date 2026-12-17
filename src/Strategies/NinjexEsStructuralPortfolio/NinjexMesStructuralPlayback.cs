@@ -509,7 +509,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (Requested>0) return StopAck==Requested;
                 // The aggregate order rounds a fractional average fill to the nearest tick.
                 double expected=Entry+(Short ? 1 : -1)*StopTicks*.25;
-                return Math.Abs(StopAck-expected)<.25 && (!Short || TargetAck>0);
+                return Math.Abs(StopAck-expected)<.25 && (!Short || Math.Abs(TargetAck-(Entry-18))<.25);
             }
         }
         internal double High, Low, Within, Desired, Requested, StopAck, TargetAck;

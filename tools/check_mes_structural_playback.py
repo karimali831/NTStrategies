@@ -223,6 +223,10 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
             check(any(o['Name']=='Stop loss' and o['State'] in ('Accepted','Working','Filled')
                       and int(o['Qty'])==qty and abs(float(o['Stop'])-initial)<.25
                       for o in records[tag]), k+' missing initial protection at fill price and quantity')
+            if short:
+                check(any(o['Name']=='Profit target' and o['State'] in ('Accepted','Working','Filled')
+                          and int(o['Qty'])==qty and abs(float(o['Limit'])-(float(r['Entry'])-18))<.25
+                          for o in records[tag]), k+' wrong short target or quantity')
             check(r['Reason'] in (('Time','Stop','Target','Yield') if short else ('Initial','Trail','Through','Time')),
                   k+' unexpected exit reason')
         if r['Reason']=='Trail':

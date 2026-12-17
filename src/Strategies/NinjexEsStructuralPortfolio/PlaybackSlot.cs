@@ -169,6 +169,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal void Acknowledge(double price)
         {
             // Playback can acknowledge the managed stop before the entry execution callback.
+            if (State==Phase.Long && price!=Stop)
+                throw new InvalidOperationException("Unexpected change to working ES protection.");
             acknowledged=price;
             if (State==Phase.AwaitStop && price==Stop) State=Phase.Long;
         }

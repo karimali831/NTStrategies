@@ -78,6 +78,7 @@ internal static class CheckPlayback
         s=new PlaybackSlot(t,"Prior close");
         s.Acknowledge(4980.25);
         s.Buy(t,5000.25);
+        MustThrow(()=>s.Acknowledge(4979.75),"unexpected stop move");
         MustThrow(()=>s.Cancelled(),"unplanned stop cancellation");
         s.Sell(true,4979.75);
         Need(s.Reason=="Initial","gap through initial stop");
