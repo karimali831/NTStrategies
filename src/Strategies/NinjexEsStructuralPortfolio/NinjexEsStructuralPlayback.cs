@@ -424,7 +424,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         private bool FlatAndClear()
         {
-            if (Position.MarketPosition != MarketPosition.Flat ||
+            if (Account == null || Position == null || Position.MarketPosition != MarketPosition.Flat ||
                 PositionAccount == null || PositionAccount.MarketPosition != MarketPosition.Flat) return false;
             lock (Account.Orders)
                 foreach (var order in Account.Orders)
@@ -451,8 +451,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if (request != PlaybackSlot.Request.None) Dispatch(active,request,e.Time);
                 }
                 if (slot != null || fault != null || queuedSetup == null || e.Time < queuedAt) return;
-                if (!window.Includes(e.Time) || e.Time >= queuedAt.AddMinutes(1) || !FlatAndClear())
-                    throw new InvalidOperationException("Stale signal, non-flat account or working order.");
+                if (!window.Includes(e.Time) || e.Time >= queuedAt.AddMinutes(1))
+                    throw new InvalidOperationException("Expired ES signal or unresolved previous exit.");
+                // A timed exit can fill before its managed stop cancellation is visible.
+                if (!FlatAndClear()) return;
                 if (StructuralRisk.LongSize(true,queuedReduced,dayNet,stopped)==0)
                 {
                     Row("actions",Stamp(queuedAt),"RiskSkip",queuedAt.ToString("yyyyMMdd_HHmm",Inv),dayNet,

@@ -29,15 +29,18 @@ def reduced(bars, t):
     return width(575)>=80 or width(t)>=60
 
 
-def size(hot, net, stopped=False, es=False):
-    if stopped or net<=-1400:
+def size(hot, net, stopped=False, es=False, small=False):
+    budget=600 if small else 1400
+    if stopped or net<=-budget:
         return 0
     if es:
         return int(not hot and net+1400>=1030)
-    return min(2 if hot else 7, int((1400+net)//164))
+    maximum=(1 if hot else 3) if small else (2 if hot else 7)
+    return min(maximum, int((budget+net)//164))
 
 
-def simulate(ds, symbol, rows, protected=False, expanded=True, partial=False, es=False):
+def simulate(ds, symbol, rows, protected=False, expanded=True, partial=False, es=False, small=False):
+    check(not small or (protected and not es), 'Smaller sizes require the protected MES model')
     bars={}
     core=[]
     shorts=[]
@@ -72,18 +75,19 @@ def simulate(ds, symbol, rows, protected=False, expanded=True, partial=False, es
     events=[]
     if shorts and expanded:
         day=p5.Day(d,symbol,0,0,bars,{},False,shorts,core[0][0] if core else 999,False)
-        events.append(p5.execute(day,shorts[0],p5.EXITS['B18']))
+        plan=p5.EXITS['B18']
+        events.append(p5.execute(day,shorts[0],plan._replace(qty=2) if small else plan))
     if protected:
         net=sum(e.trade.Net for e in events)
         for s in slots:
-            qty=size(reduced(bars,s.minute),net,es=es)
+            qty=size(reduced(bars,s.minute),net,es=es,small=small)
             if not qty:
                 continue
             rule=p4.Rule('ES','P20','L2') if es else p4.Rule('M'+str(qty),'P32','L2')
             trade=p4.trade(s,rule)
             events.append(p5.Fill(d,s.setup,s.minute,1,trade,False))
             net+=trade.Net
-            if trade.Reason=='Initial' or net<=-1400:
+            if trade.Reason=='Initial' or net<=-(600 if small else 1400):
                 break
         return events
     for s,trade in zip(slots,p4.run(slots,p5.BASE)):
@@ -92,14 +96,15 @@ def simulate(ds, symbol, rows, protected=False, expanded=True, partial=False, es
     return events
 
 
-def review(run, full=False, protected=None, expanded=True, partials=False):
+def review(run, full=False, protected=None, expanded=True, partials=False, small=False):
     actions=read(run,'actions')
     symbol=marker(actions,'Contract')
     tagged=bool(lines(actions,'Risk'))
     if tagged:
         check(marker(actions,'Risk')=='Protected1','Unknown risk version')
     if protected is None:
-        protected=tagged
+        protected=tagged or small
+    check(not small or protected, 'Smaller sizes require the protected model')
     partial={a['TimeET'][:10] for a in lines(actions,'Partial')}
     if partials:
         check(not full and partial and actions[-1]['Action']=='Incomplete',
@@ -128,10 +133,10 @@ def review(run, full=False, protected=None, expanded=True, partials=False):
     check([int(a['Value']) for a in lines(actions,'Session')]==
           [sum(r['Setup'] in LONG for r in rows[d]) for d in ds if d not in partial],'ES core count mismatch')
     print(f'{symbol} | {ds[0]} to {ds[-1]} | {len(ds)} dates | ES prices at MES size, modeled costs only',
-          'Protected1' if protected else 'Phase5')
+          'ProtectedSmall1' if small else 'Protected1' if protected else 'Phase5')
     # Shorts can reduce the long budget. A core-only run must start from raw signals.
     for both in ([False, True] if expanded else [False]):
-        events=[e for day in ds for e in simulate(day,symbol,rows[day],protected,both,day in partial)]
+        events=[e for day in ds for e in simulate(day,symbol,rows[day],protected,both,day in partial,small=small)]
         stats=p4.metrics([e.trade for e in events])
         label='Combined' if both else 'Longs'
         print(f'{label} | {len(events)} trades | net {stats["Net"]:,.2f} | open DD {stats["OpenDD"]:,.2f}')
@@ -145,6 +150,7 @@ if __name__=='__main__':
     parser.add_argument('--out',type=Path,help='optional new modeled CSV, never overwrites an existing file')
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--protected',action='store_true',help='apply the protected model even to older captures')
+    mode.add_argument('--small',action='store_true',help='protected model with 3/1 long and 2 short MES')
     mode.add_argument('--phase5',action='store_true',help='offline comparison with original uncapped long model')
     parser.add_argument('--core',action='store_true',help='run without shorts or their daily P&L')
     parser.add_argument('--research-partials',action='store_true',help='exploratory only, include flagged short days with complete trade windows')
@@ -153,7 +159,7 @@ if __name__=='__main__':
         directory=latest(args.path)
         print('Source',directory)
         result=review(directory,args.full,True if args.protected else False if args.phase5 else None,
-                      not args.core,args.research_partials)
+                      not args.core,args.research_partials,args.small)
         if args.out and result:
             p4.write(args.out,[dict(Date=e.day,Setup=e.setup,Minute=e.minute,Side=e.side,
                                    Pricing='ES proxy',**e.trade._asdict()) for e in result])

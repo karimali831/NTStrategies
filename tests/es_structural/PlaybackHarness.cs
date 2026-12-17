@@ -155,7 +155,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         protected void EnterShort(int index,int qty,string name)
         {
-            if (bracket!=name || qty!=4 || Position.Quantity!=0) throw new InvalidDataException("Missing bracket or overlap");
+            if (bracket!=name || (qty!=4 && qty!=2) || Position.Quantity!=0) throw new InvalidDataException("Missing bracket or overlap");
             bracketQty=qty; ShortOrders++;
             Fill(qty,name,OrderAction.SellShort,"");
             Acknowledge(name,"Stop loss",0,TestPrice+12);
@@ -167,7 +167,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             Fill(qty,name,OrderAction.BuyToCover,from);
         }
         public void ConfirmCover() { Fill(delayedQty,delayedName,OrderAction.BuyToCover,delayedFrom); }
-        public void Target() { Fill(4,"Profit target",OrderAction.BuyToCover,bracket); }
+        public void Target() { Fill(bracketQty,"Profit target",OrderAction.BuyToCover,bracket); }
         public void Tick(DateTime time,double price)
         {
             clock=time;

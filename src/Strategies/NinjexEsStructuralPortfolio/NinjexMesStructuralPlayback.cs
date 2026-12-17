@@ -32,8 +32,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         public bool EnablePlaybackOrders { get; set; }
 
         [NinjaScriptProperty]
-        [Display(Name="Include four MES shorts", GroupName="MES replay", Order=2)]
+        [Display(Name="Include MES shorts", GroupName="MES replay", Order=2)]
         public bool IncludeShorts { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name="Smaller sizes (3 long, 1 reduced, 2 short)", GroupName="MES replay", Order=3)]
+        public bool SmallSize { get; set; }
 
         private bool Gate()
         {
@@ -64,10 +68,11 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (State==State.SetDefaults)
             {
                 Name="NinjexMesStructuralPlayback";
-                Description="Paired ES signals on Playback101 only. Protected longs of 1-7 MES with mandatory 32-point stops. Optional four MES shorts.";
+                Description="Paired ES signals on Playback101 only. Protected longs of 1-7 MES with mandatory 32-point stops. Optional shorts. Smaller sizes use 3/1/2 MES.";
                 Calculate=Calculate.OnBarClose;
                 EnablePlaybackOrders=false;
                 IncludeShorts=true;
+                SmallSize=false;
                 EntriesPerDirection=1;
                 EntryHandling=EntryHandling.AllEntries;
                 BarsRequiredToTrade=0;
@@ -114,7 +119,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Open(path,"native","Key,Setup,SignalET,EntryET,Entry,ExitET,Exit,Reason,Qty,Side,Gross,Fees,Net,High,Low,Within,Marks,CumulativeNet,MaxOpenDD");
                     Open(path,"sessions","Date,Contract,Status,MesMinutes,Longs,Shorts,CoreNet,DailyNet,CumulativeNet,MaxOpenDD");
                     Log(now,"Contract","",0,contract);
-                    Log(now,"Risk","",StructuralRisk.MesTicks,StructuralRisk.Version);
+                    Log(now,"Risk","",StructuralRisk.MesTicks,SmallSize ? StructuralRisk.SmallVersion : StructuralRisk.Version);
                     Log(now,"Mode","",0,IncludeShorts ? "Expanded" : "Baseline");
                     Print(Name+" | "+contract+" | "+path);
                 }
@@ -136,7 +141,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Log(now,"Calendar","",0,pipe.Study ? "Phase5" : "PlaybackDates");
                     Log(now,"Armed","",0,"Playback101");
                     Print(Name+" | Paired "+pipe.Symbol+" -> "+contract+" | Playback101 only | "+
-                        (IncludeShorts ? "1-7 long / 4 short" : "1-7 long only")+" | Mandatory 32-point long stop.");
+                        (SmallSize ? "1-3 long" : "1-7 long")+
+                        (IncludeShorts ? " / "+StructuralRisk.ShortSize(SmallSize)+" short" : " only")+
+                        " | Mandatory 32-point long stop.");
                     armed=true;
                 }
                 catch (Exception ex) { Fault(ex.Message); throw; }
@@ -334,14 +341,14 @@ namespace NinjaTrader.NinjaScript.Strategies
         {
             pending=null;
             double dayNet=net-startNet;
-            int qty=m.Short ? 4 : StructuralRisk.LongSize(false,m.Reduced,dayNet,locked);
+            int qty=m.Short ? StructuralRisk.ShortSize(SmallSize) : StructuralRisk.LongSize(false,m.Reduced,dayNet,locked,SmallSize);
             if (qty==0)
             {
                 Log(now,"DailyLock",m.Key,dayNet,locked ? "Stopped" : "Daily budget");
                 return;
             }
             if (!Gate() || pipe.Closed) throw new InvalidOperationException("Entry gate lost.");
-            var s=new StructuralMesTrade(m,now,qty);
+            var s=new StructuralMesTrade(m,now,qty,SmallSize);
             trade=s;
             booked++;
             Log(now,"Submit",m.Key,last,s.Name);
@@ -472,7 +479,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 else
                 {
                     daily+=result;
-                    locked=locked || s.Reason=="Initial" || net-startNet<=-StructuralRisk.DailyLimit;
+                    locked=locked || s.Reason=="Initial" || net-startNet<=-StructuralRisk.Budget(SmallSize);
                     dayLongs++; longs++;
                 }
                 Row("native",s.Signal.Key,s.Signal.Detail,Stamp(s.Signal.At),Stamp(s.Opened),s.Entry,Stamp(time),
@@ -513,11 +520,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal double Entry { get { return entrySum/Filled; } }
         internal double AverageExit { get { return exitSum/Exited; } }
 
-        internal StructuralMesTrade(StructuralPipe.Message signal,DateTime now,int quantity)
+        internal StructuralMesTrade(StructuralPipe.Message signal,DateTime now,int quantity,bool small=false)
         {
             Signal=signal;
             Short=signal.Short;
-            if (Short ? quantity!=4 : quantity<1 || quantity>(signal.Reduced ? 2 : 7))
+            int maximum=Short ? StructuralRisk.ShortSize(small) : StructuralRisk.LongSize(false,signal.Reduced,0,false,small);
+            if (Short ? quantity!=maximum : quantity<1 || quantity>maximum)
                 throw new InvalidOperationException("Invalid risk size.");
             Qty=quantity;
             Name=(Short ? "NX6S_" : "NX6L_")+signal.Key;

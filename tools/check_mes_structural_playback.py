@@ -166,9 +166,11 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
     source = source or publisher(run, actions)
     pair_check(source, actions, days, symbol)
     protected=bool(lines(actions,'Risk'))
+    small=protected and marker(actions,'Risk')=='ProtectedSmall1'
+    check(protected==bool(lines(read(source,'actions'),'Risk')), 'ES/MES risk versions differ')
     if protected:
         from review_structural_playback import reduced, size
-        check(marker(actions,'Risk')=='Protected1' and marker(read(source,'actions'),'Risk')=='Protected1',
+        check(marker(actions,'Risk') in ('Protected1','ProtectedSmall1') and marker(read(source,'actions'),'Risk')=='Protected1',
               'Risk model mismatch')
         check(not ledger, 'The original Phase 5 ledger is not a protected execution benchmark')
         risk_bars=defaultdict(dict)
@@ -204,7 +206,7 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
         k=r['Key']
         t=time(r['SignalET'])
         short = r['Setup'] in SHORT
-        qty=4 if short else int(r['Qty']) if protected else 7
+        qty=(2 if small else 4) if short else int(r['Qty']) if protected else 7
         if protected:
             check(1<=qty<=7,k+' unsafe quantity')
         check(r['Setup'] in LONG+SHORT and r['Side']==('Short' if short else 'Long') and int(r['Qty'])==qty,
@@ -230,6 +232,14 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
         buys=[f for f in group if f['Name']==tag]
         sells=[f for f in group if f['Name']!=tag]
         check(buys and sells and buys+sells==group, k+' fill sequence')
+        if protected:
+            owner={'Initial':'Stop loss','Trail':'Stop loss','Stop':'Stop loss','Target':'Profit target'}.get(r['Reason'],'NX6X_'+k)
+            check(all(f['Name']==owner for f in sells),k+' exit fill differs from risk reason')
+            levels=[float(a['Value']) for a in lines(actions,'Protect') if a['Key']==k]
+            ack={float(o['Stop']) for o in records[tag] if o['Name']=='Stop loss'
+                 and o['State'] in ('Accepted','Working','Filled') and int(o['Qty'])==qty}
+            check(levels==sorted(set(levels)) and all(v>float(r['Entry']) and v in ack for v in levels)
+                  and not (levels and (short or r['Reason']=='Initial')),k+' invalid stop progression')
         for items, side, price in [(buys,'SellShort' if short else 'Buy','Entry'),(sells,'BuyToCover' if short else 'Sell','Exit')]:
             check(all(f['Side']==side and int(f['Qty'])>0 and float(f['Price'])>0 and
                       (f['OrderId'],tag,f['Name']) in terminals for f in items) and
@@ -271,7 +281,7 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
             else:
                 if protected:
                     at=time(signal['TimeET'])
-                    qty=size(reduced(risk_bars[ds],at.hour*60+at.minute),budget,stopped)
+                    qty=size(reduced(risk_bars[ds],at.hour*60+at.minute),budget,stopped,small=small)
                 else:
                     qty=0 if core<=-1400 else 7
                 if not qty:
@@ -305,7 +315,7 @@ def validate(run, source=None, full=False, ledger=None, comparison=None):
     if (source / 'rth.csv').is_file():
         # Import here because the ES review also uses this module's log helpers.
         from review_structural_playback import review
-        events = review(source, full, protected, mode=='Expanded')
+        events = review(source, full, protected, mode=='Expanded',small=small)
         report_proxy(compare_proxy(events, native, mode, dd), comparison)
     else:
         check(not comparison, 'The paired ES run needs rth.csv for --comparison.')

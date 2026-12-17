@@ -93,7 +93,7 @@ namespace NinjaTrader.NinjaScript.Strategies
     // Keep the raw setup stream intact even when the risk policy refuses an entry.
     internal sealed class StructuralRisk
     {
-        internal const string Version = "Protected1";
+        internal const string Version = "Protected1", SmallVersion = "ProtectedSmall1";
         internal const int MesTicks=128, EsTicks=80, ShortTicks=48, DailyLimit=1400;
         private readonly double[] highs=new double[5], lows=new double[5];
         private int count;
@@ -113,12 +113,15 @@ namespace NinjaTrader.NinjaScript.Strategies
             Reduced=opening>=20 || hi-lo>=15;
         }
 
-        internal static int LongSize(bool es,bool reduced,double dayNet,bool stopped)
+        internal static int Budget(bool small) { return small ? 600 : DailyLimit; }
+        internal static int ShortSize(bool small) { return small ? 2 : 4; }
+        internal static int LongSize(bool es,bool reduced,double dayNet,bool stopped,bool small=false)
         {
-            if (stopped || dayNet<=-DailyLimit) return 0;
+            if (stopped || dayNet<=-Budget(small)) return 0;
             if (es) return !reduced && dayNet+DailyLimit>=EsTicks*12.5+30 ? 1 : 0;
-            int affordable=(int)Math.Floor((DailyLimit+dayNet)/(MesTicks*1.25+4));
-            return Math.Min(reduced ? 2 : 7,affordable);
+            int affordable=(int)Math.Floor((Budget(small)+dayNet)/(MesTicks*1.25+4));
+            int maximum=small ? (reduced ? 1 : 3) : (reduced ? 2 : 7);
+            return Math.Min(maximum,affordable);
         }
     }
 
