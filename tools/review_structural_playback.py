@@ -66,7 +66,14 @@ def review(run, full=False):
     ds=[a['TimeET'][:10] for a in lines(actions,'Session')]
     check(ds and ds==sorted(set(ds)),'No sessions or unordered dates')
     if full:
-        check(marker(actions,'Calendar')=='Phase5' and ds==calendar('M'+symbol),'Incomplete Phase 5 expiry')
+        check(marker(actions,'Calendar')=='Phase5', '--full requires Match Phase 5 dates')
+        wanted=calendar('M'+symbol)
+        if ds!=wanted:
+            missing=sorted(set(wanted)-set(ds))
+            extra=sorted(set(ds)-set(wanted))
+            raise ValueError(f'Incomplete Phase 5 expiry for {symbol}. '
+                             f'{len(wanted)-len(missing)}/{len(wanted)} study sessions captured. '
+                             f'Missing {missing}, extra {extra}')
     rows=defaultdict(list)
     for r in read(run,'rth'):
         rows[r['Date']].append(r)
