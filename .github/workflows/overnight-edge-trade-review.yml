@@ -1,0 +1,20 @@
+name: Overnight Edge trade review checks
+on:
+  pull_request:
+    paths:
+      - 'tools/render_overnight_edge_trades.py'
+      - 'tools/test_render_overnight_edge_trades.py'
+      - '.github/workflows/overnight-edge-trade-review.yml'
+      - 'src/Strategies/NinjexOvernightEdgePortfolio/**'
+  push:
+    branches: ['research/overnight-edge-trade-review']
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install matplotlib
+      - run: python -m unittest discover -s tools -p test_render_overnight_edge_trades.py -v

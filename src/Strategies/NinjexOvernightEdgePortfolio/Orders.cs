@@ -31,6 +31,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             // Passive research-only equity/drawdown telemetry. Never gates orders.
             RecordResearchPortfolioDrawdownTick(time, price);
+            CaptureResearchExcursionTick(time, price);
 
 
             var timeValue =
@@ -230,6 +231,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 resolvedTargetTicks,
                 OrderQuantity);
 
+
+            CaptureResearchSubmission(time, observedMarketPrice, resolvedStopTicks, resolvedTargetTicks,
+                verifiedLiveBracketApplied ? verifiedLiveBracket.StopPrice : double.NaN,
+                verifiedLiveBracketApplied ? verifiedLiveBracket.TargetPrice : double.NaN);
 
             if (direction
                 == PendingDirection.Long)
