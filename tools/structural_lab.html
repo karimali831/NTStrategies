@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ninjex · Structural Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f7;color:#172f41;font:14px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}header{background:#102839;color:white}header div,main{max-width:1440px;margin:auto;padding:20px 3%}header div, .bar,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}header b{letter-spacing:3px}header span{color:#a6dfd8;letter-spacing:1px;font-size:12px}h1,h2,h3,p{margin:0}h1{font-size:28px;letter-spacing:-1px}h2{font-size:17px}h3{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#586e7f}small,p,.note{color:#556e7e}small{font-size:12px}button,select,input{color:inherit;background:white;border:1px solid #ccd8df;border-radius:6px;font:inherit;padding:8px;max-width:100%}button,select,summary{cursor:pointer}button:hover{border-color:#01796d}button.primary,button.active{background:#116c60;color:white;border-color:#116c60}button{font-weight:600;font-size:13px;padding:9px 12px}button:disabled{cursor:default;color:#81919c;background:#ebeff2;border-color:transparent}aside,article,.metrics{background:white;border:1px solid #dce4e9;border-radius:12px;padding:18px;min-width:0}aside{align-self:start}article{margin-top:14px}.grid{display:grid;grid-template-columns:268px minmax(0,1fr);gap:18px;margin-top:18px}.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:14px}.metrics b{display:block;font-size:clamp(17px,1.65vw,26px);letter-spacing:-.7px}.metrics small{display:block}.good{color:#087264}.bad{color:#b0422a}section{min-width:0}.fields{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}.fields input,.fields select{width:100%;margin-top:4px}.fields label{font-size:12px;color:#425e72}.span{grid-column:1/-1}.check{display:block;margin:8px 0}input[type=checkbox]{accent-color:#116c60}hr{border:none;border-bottom:1px solid #dfe7ec;margin:16px 0}.scroll{max-height:340px;overflow:auto;margin:10px -2px 0}table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}td,th{text-align:right;padding:8px 9px;border-bottom:1px solid #edf1f3}td:first-child,th:first-child{text-align:left}thead th{color:#587080;font-size:12px;background:#f5f8fa;position:sticky;top:0}tbody tr:hover{background:#f4faf8}.warning{padding:10px 14px;color:#874820;background:#fff6e6;border-radius:6px;margin-top:14px}.warning:empty{display:none}nav{justify-content:flex-start;margin-top:14px;gap:6px}nav select{margin-left:auto}canvas{width:100%;height:265px;display:block;touch-action:pan-y}summary{font-weight:600}details p{margin-top:9px;font-size:13px}#tip{font-size:12px;min-height:19px;margin:6px 0}a{color:#046458}#keys{margin-top:10px}#keys button{margin:3px 0;width:100%;text-align:left}#status{color:#556e7e;font-size:12px}footer{padding:15px 0 35px}#coverage{overflow-wrap:anywhere;max-height:160px;overflow:auto}.badge{font-size:12px;color:#0a7064;background:#e6f5f1;padding:4px 9px;border-radius:6px}label{display:block}
+@media(max-width:950px){.grid{grid-template-columns:220px minmax(0,1fr)}.metrics{grid-template-columns:repeat(3,1fr)}aside,article,.metrics{padding:12px}}
+@media(max-width:740px){.grid{display:flex;flex-direction:column}aside,section{width:100%}.fields{grid-template-columns:repeat(3,1fr)}#keys button{width:auto;margin-right:5px}.metrics{grid-template-columns:1fr 1fr}nav select{margin-left:0}h1{font-size:23px}header div,main{padding:14px 3%}}
+</style>
+<header><div><b>NINJEX &nbsp; / &nbsp; STRUCTURAL LAB</b><span>OFFLINE RESEARCH &nbsp; · &nbsp; SIMULATED FILLS</span></div></header>
+<main>
+<div class="bar"><div><h1>ES structural backtest</h1><p id="subtitle"></p></div><button class="primary" id="export">Export trades ↓</button></div>
+<nav><button id="all">All sessions</button><button id="study">Through 13 Nov 2026</button><button id="later">After 13 Nov 2026</button><select id="contract" aria-label="Contract"><option value="">All contracts</option></select></nav>
+<div class="grid"><aside><h3>Load a configuration</h3><div id="keys"><button id="candidate">Protected · 3 / 3</button><button id="control">Phase 5 · 7 / 4</button><button id="ten">Frozen comparison · 10 / 10</button></div>
+<hr><h3>Entries &amp; size</h3><form id="controls">
+<label class="check"><input type="checkbox" id="asia"> Asia high long</label>
+<label class="check"><input type="checkbox" id="prior"> Prior close long</label>
+<div class="fields">
+<label>Long MES<input id="long" type="number" min="0" max="10" required></label><label>Short MES<input id="short" type="number" min="0" max="10" required></label>
+<label class="span">Max 1-min true range for longs (pt)<input type="number" id="range" min="0" max="100" step=".25" required></label></div>
+<small>Zero disables a side or range filter. Shorts use the opening fade and failed Asia high retest.</small>
+<hr><h3>Long risk</h3>
+<div class="fields">
+<label>Stop (pt)<input id="stop" type="number" min="0" step=".25" max="200" required></label>
+<label>Break-even (pt)<input id="be" type="number" min="0" step=".25" max="200" required></label>
+<label>Trail starts (pt)<input id="arm" type="number" min=".25" step=".25" max="200" required></label>
+<label>Keep gain<select id="trail"><option value="0">Off</option><option value="1">50%</option><option value="2">⅔</option><option value="3">75%</option></select></label>
+<label class="span">Daily realised long loss lock ($)<input id="lock" type="number" min="0" max="50000" required></label></div>
+<small>Zero turns off the stop, break-even or lock. The lock blocks later longs. Shorts use a 12-point stop and 18-point target.</small>
+<hr><h3>Trading costs</h3><div class="fields"><label>$/round trip<input id="cost" type="number" min="0" max="100" step=".01" required></label><label>Ticks/side<input id="slip" type="number" min="0" max="20" step=".25" required></label></div>
+<small>Per MES. Extra slippage is a cost stress test with unchanged fill prices.</small></form></aside>
+<section>
+<div class="metrics" id="metrics"></div>
+<div id="alert" class="warning"></div>
+<article><div class="bar"><h2>Cumulative net profit</h2><span class="badge" id="period"></span></div>
+<canvas id="chart" aria-label="Cumulative net profit by trade with closed drawdown below"></canvas><p id="tip"></p>
+<small>Green shows net profit at each exit. Orange shows drawdown at each exit. The open drawdown metric also uses intratrade prices.</small></article>
+<article><div class="bar"><h2>Period comparison</h2><small>Each row starts flat</small></div><div class="scroll" id="periods"></div><p id="status"></p></article>
+<article><div class="bar"><h2>Cost sensitivity</h2><small>Extra ticks per side replace the current stress</small></div><div id="stress" class="scroll"></div></article>
+<article id="robust"><div class="bar"><h2>252-session stress test</h2><small>2,000 historical resamples</small></div>
+<div id="blocks" class="scroll"></div><small>Each sample draws 20-session blocks with replacement and trims the final block. A fixed seed keeps comparisons consistent. These are scenarios from the selected history, not forecasts.</small></article>
+<article><details><summary>Compare long stops · keep current sizing</summary><div id="sweep" class="scroll"></div><small>Selected dates and costs. Zero means no initial stop. Use neighbouring settings to check sensitivity. Choosing the best result here introduces selection bias.</small></details></article>
+<article><div class="bar"><h2>Breakdown</h2><select id="group" aria-label="Group by"><option>Contract</option><option>Year</option><option>Month</option><option>Setup</option></select></div><div class="scroll" id="groups"></div></article>
+<article><details><summary>Trade ledger · Eastern time</summary><div class="scroll" id="ledger"></div></details></article>
+<article><details><summary>Method and data coverage</summary>
+<p id="method"></p><p>Longs enter at the next minute open and expire after 60 minutes. Signal reservations stay fixed when a setup is disabled. A short yields to the next enabled long signal and times out after 55 minutes. The range filter averages up to 30 completed regular-session one-minute true ranges through the signal. The first minute uses its open.</p>
+<p>Stops can gap. Trailing and break-even changes apply after the completed minute. Targets require a trade through. Open drawdown uses gross intratrade marks, with fees taken at the exit. A session filter resets the starting equity. Dates outside the supplied data are not inferred.</p>
+<p>Frozen 10 / 10 rescales the original 7 / 4 decisions including the original loss lock. Changing a parameter leaves frozen mode. The protected preset is exploratory and the later sample is already known. This page sends no orders and makes no network requests.</p>
+<p id="coverage"></p></details></article>
+</section></div><footer><small>Research only · Historical results cannot establish future profitability.</small></footer></main>
+<script>
+/*ENGINE*/
+const data=/*DATA*/null;
+const $=id=>document.getElementById(id),cut='2026-11-13',days=data.days;
+const dollar=n=>(n<0?'−':'')+'$'+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const num=(n,d=1)=>Number.isFinite(n)?n.toFixed(d):'—';
+const color=n=>n<0?'bad':n>0?'good':'';
+const time=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+let scope='all',frozen=false,rows=[],selection=[],preset='',points=[];
+const candidate={...baseline,long:3,short:3,stop:20,asia:false,lock:600};
+$('subtitle').textContent=(data.micro?'MES Last tick simulation':'ES minute prices at MES size')+'  ·  '+days.length+' sessions  ·  '+days[0].date+' – '+days.at(-1).date;
+$('method').textContent=(data.micro?'Uses ordered MES Last prices. First available tick in the entry minute, last tick in the expiry minute. No queue, bid/ask or partial-fill model.':'Uses ES minute bars. Within an ambiguous minute, the stop takes priority. Bar extremes approximate the open drawdown. No MES ticks or native order handling are simulated.')+' '+days.filter(d=>d.recorded).length+' sessions use recorded ES setups. Other signals were regenerated from historical bars.';
+$('coverage').textContent='Excluded input sessions ('+data.skipped.length+'): '+(data.skipped.join(' · ')||'none');
+for(const k of new Set(days.map(d=>d.contract))) $('contract').add(new Option(k,k));
+function load(key){
+ preset=key;frozen=key==='ten';
+ for(const [id,val] of Object.entries(key==='candidate'?candidate:baseline)){
+    if(typeof val==='boolean') $(id).checked=val;
+    else $(id).value=val;
+ }
+ refresh();
+}
+function configuration(){
+ return Object.fromEntries(Object.entries(baseline).map(([k,v])=>[k,typeof v==='boolean'?$(k).checked:+$(k).value]));
+}
+function table(id,cols,entries){
+ $(id).innerHTML='<table><thead><tr>'+cols.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+entries.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
+function summary(id,list){
+ table(id,['Sample','Trades','Net','Open DD','PF','Win %','Without best'],list.map(([name,x])=>{
+  const s=stats(x);
+  return [name,s.count,'<b class="'+color(s.net)+'">'+dollar(s.net)+'</b>',dollar(s.dd),num(s.pf,2),num(s.wins*100/s.count),dollar(s.net-s.best)];
+ }));
+}
+function draw(hover=-1){
+ const el=$('chart'), w=el.clientWidth,h=el.clientHeight,scale=window.devicePixelRatio||1;
+ el.width=w*scale;el.height=h*scale;
+ const c=el.getContext('2d');c.scale(scale,scale);
+ const X=i=>72+(w-85)*i/(points.length-1||1);
+ const max=Math.max(1,...points.map(p=>p.eq)),min=Math.min(0,...points.map(p=>p.eq));
+ const Y=n=>16+156*(max-n)/(max-min), dd=Math.max(1,...points.map(p=>p.dd));
+ const line=(x,y,a,b,col)=>{c.beginPath();c.moveTo(x,y);c.lineTo(a,b);c.strokeStyle=col;c.stroke()};
+ c.font='11px system-ui';c.fillStyle='#5a7181';
+ for(const v of [min,(max+min)/2,max]){
+    line(72,Y(v),w-12,Y(v),'#dee6e9');c.fillText('$'+Math.round(v).toLocaleString('en-US'),1,Y(v)+4);
+ }
+ line(72,Y(0),w-12,Y(0),'#9caeba');
+ c.fillText('Drawdown',1,206);
+ c.fillStyle='#d78d60';points.forEach((p,i)=>c.fillRect(X(i),197,Math.max(1,(w-85)/points.length),40*p.dd/dd));
+ c.strokeStyle='#087264';c.lineWidth=2;c.beginPath();points.forEach((p,i)=>c.lineTo(X(i),Y(p.eq)));c.stroke();
+ c.fillStyle='#5a7181';let yr='';
+ rows.forEach((r,i)=>{if(yr!==r.date.slice(0,4)){yr=r.date.slice(0,4);if(X(i)<w-35)c.fillText(yr,X(i),256)}});
+ if(hover>0&&rows[hover-1]){
+    let p=points[hover],r=rows[hover-1];line(X(hover),8,X(hover),238,'#8195a4');
+    $('tip').textContent=r.date+' · '+time(r.t)+' ET · '+r.setup+' · '+dollar(r.net)+' · Equity '+dollar(p.eq)+' · Drawdown '+dollar(p.dd);
+ }else $('tip').textContent=rows.length?'Move over the chart to inspect a trade.':'No trades in this selection.';
+}
+$('chart').onpointermove=e=>draw(Math.max(1,Math.round((e.offsetX-72)/Math.max(1,$('chart').clientWidth-85)*rows.length)));
+$('chart').onpointerleave=()=>draw();window.onresize=()=>draw();
+function breakdown(){
+ const key=$('group').value, fn=x=>key==='Contract'?x.contract:key==='Setup'?x.setup:x.date.slice(0,key==='Year'?4:7);
+ const keys=new Set((key==='Setup'?rows:selection).map(fn));
+ summary('groups',Array.from(keys,k=>[k,rows.filter(x=>fn(x)===k)]));
+}
+function refresh(){
+ if(!$('controls').checkValidity()){ $('alert').textContent='Correct the highlighted inputs. Results reflect the last valid settings.';$('export').disabled=true;return; }
+ const cfg=configuration(), chosen=days.filter(d=>!$('contract').value||$('contract').value===d.contract);
+ const study=chosen.filter(d=>d.date<=cut),later=chosen.filter(d=>d.date>cut);
+ if((scope==='study'&&!study.length)||(scope==='later'&&!later.length))scope='all';
+ selection=scope==='all'?chosen:scope==='study'?study:later;
+ for(const k of ['all','study','later']) $(k).classList.toggle('active',scope===k);
+ for(const k of ['control','candidate','ten']) $(k).classList.toggle('active',preset===k);
+ $('study').disabled=!study.length;$('later').disabled=!later.length;
+ let full=run(chosen,cfg,frozen?10:0),dates=new Set(selection.map(d=>d.date));
+ rows=full.filter(x=>dates.has(x.date));
+ let s=stats(rows),peak=0,eq=0;
+ points=[{eq:0,dd:0},...rows.map(r=>{eq+=r.net;peak=Math.max(peak,eq);return {eq,dd:peak-eq}})];
+ $('export').disabled=!rows.length;
+ $('metrics').innerHTML=[['Net profit',dollar(s.net),color(s.net)],['Max open DD',dollar(s.dd),'bad'],['Profit factor',num(s.pf,2)],['Win rate',s.count?num(s.wins*100/s.count)+'%':'—'],['Trades',s.count]].map(([l,v,k])=>'<div><small>'+l+'</small><b class="'+(k||'')+'">'+v+'</b></div>').join('');
+ $('period').textContent=selection.length+' sessions · '+selection[0].date+' – '+selection.at(-1).date;
+ $('alert').textContent=frozen?'Frozen 10 MES comparison. The 7 / 4 controls set trade eligibility. No initial long stop.':!cfg.stop&&cfg.long&&(cfg.asia||cfg.prior)?'Research baseline. Long positions have no initial stop.':scope==='later'?'Later observations have already been reviewed. A new forward sample is still required.':'';
+ summary('periods',[['Original study',full.filter(r=>r.date<=cut)],['Later sessions',full.filter(r=>r.date>cut)],['Combined',full]].filter((_,i)=>i===2||(i===0?study:later).length));
+ $('status').textContent='Period comparison covers the chosen contract. Other panels follow the selected dates. “Without best” removes the largest winning trade.';
+ summary('stress',[0,1,2].map(slip=>[slip+' tick'+(slip===1?'':'s'),run(selection,{...cfg,slip},frozen?10:0)]));
+ const res=blockStress(selection,rows);
+ $('robust').hidden=!res;
+ if(res) table('blocks',['Median net','5th percentile net','95th percentile DD','Loss frequency'],[[dollar(res.median),dollar(res.lower),dollar(res.upperDD),num(100*res.negative)+'%']]);
+ summary('sweep',[0,10,15,20,25,30,40].map(stop=>[stop+' points',run(selection,{...cfg,stop},frozen?10:0)]));
+ breakdown();draw();
+ table('ledger',['Date','Signal','Setup','Qty','Entry','Exit','Reason','Cost','Net'],rows.map(r=>[r.date,time(r.t),r.setup,r.side*r.quantity,r.entry,r.exit,r.reason,dollar(r.fees),dollar(r.net)]));
+}
+for(const k of ['all','study','later']) $(k).onclick=()=>{scope=k;refresh()};
+for(const k of ['candidate','control','ten']) $(k).onclick=()=>load(k);
+$('contract').onchange=refresh;$('group').onchange=breakdown;
+$('controls').oninput=()=>{frozen=false;preset='';refresh()};$('controls').onsubmit=e=>e.preventDefault();
+$('export').onclick=()=>{
+ const out=rows.map(r=>({...r,signalET:time(r.t),exitMinuteET:time(r.end),pricing:data.micro?'MES Last':'ES proxy',frozen,...Object.fromEntries(Object.entries(configuration()).map(([k,v])=>['cfg_'+k,v]))}));
+ const blob=new Blob([[Object.keys(out[0]),...out.map(r=>Object.values(r))].map(r=>r.join(',')).join('\r\n')],{type:'text/csv'});
+ const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='Structural-'+scope+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+};
+load('candidate');
+</script></html>
