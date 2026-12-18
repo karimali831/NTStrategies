@@ -360,13 +360,15 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Mark(s.Value(price));
             }
             s.Check(now);
-            if (s.Filled!=s.Qty || s.ExitRequested || s.Exited>0) return;
+            if (s.Filled!=s.Qty || s.ExitRequested || s.Remaining<=0) return;
+            // A partial bracket execution can leave a healthy working position.
+            int remaining=s.Remaining;
             string reason=now>=s.Deadline ? "Time" : s.Short && pending!=null ? "Yield" : null;
             bool amend=!s.Short && s.Desired>s.Requested;
             if (reason==null && !amend) return;
             MarketPosition side=s.Short ? MarketPosition.Short : MarketPosition.Long;
-            if (Position.MarketPosition!=side || Position.Quantity!=s.Qty || PositionAccount==null ||
-                PositionAccount.MarketPosition!=side || PositionAccount.Quantity!=s.Qty)
+            if (Position.MarketPosition!=side || Position.Quantity!=remaining || PositionAccount==null ||
+                PositionAccount.MarketPosition!=side || PositionAccount.Quantity!=remaining)
                 throw new InvalidOperationException("Position differs from MES executions.");
             if (reason==null && !(GetCurrentBid(0)>s.Desired)) reason="Through";
             if (reason!=null)
@@ -375,8 +377,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 s.WaitSince=now;
                 s.Reason=reason;
                 Log(now,"Exit",s.Signal.Key,price,reason);
-                if (s.Short) ExitShort(0,s.Qty,"NX6X_"+s.Signal.Key,s.Name);
-                else ExitLong(0,s.Qty,"NX6X_"+s.Signal.Key,s.Name);
+                if (s.Short) ExitShort(0,remaining,"NX6X_"+s.Signal.Key,s.Name);
+                else ExitLong(0,remaining,"NX6X_"+s.Signal.Key,s.Name);
                 return;
             }
             s.Requested=s.Desired;
@@ -408,17 +410,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                     throw new InvalidOperationException("Market order cancelled.");
                 var s=trade;
                 if (s==null || order.FromEntrySignal!=s.Name) return;
-                if (orderState==OrderState.Accepted || orderState==OrderState.Working)
-                {
-                    if (order.Name=="Stop loss") s.StopAck=stopPrice;
-                    if (order.Name=="Profit target") s.TargetAck=limitPrice;
-                }
-                if (orderState==OrderState.Cancelled && !s.ExitRequested && s.Exited==0)
-                {
-                    // Allow the sibling fill of an OCO pair to arrive before the next check.
-                    if (order.Name=="Stop loss") s.StopAck=0;
-                    if (order.Name=="Profit target") s.TargetAck=0;
-                }
+                if (order.Name=="Stop loss" || order.Name=="Profit target")
+                    s.Bracket(order.OrderId,order.Name=="Stop loss",orderState,quantity,filled,
+                        order.Name=="Stop loss" ? stopPrice : limitPrice,time);
             }
             catch (Exception ex) { Fault(ex.Message); }
         }
@@ -475,7 +469,44 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal readonly DateTime Deadline;
         internal DateTime WaitSince, Opened;
         internal int Filled, Exited, Marks;
-        internal double High, Low, Within, Desired, Requested, StopAck, TargetAck;
+        internal double High, Low, Within, Desired, Requested;
+        internal int Remaining { get { return Filled-Exited; } }
+        private struct Leg
+        {
+            internal bool Stop;
+            internal int Open;
+            internal double Price;
+        }
+        private readonly Dictionary<string,Leg> legs = new Dictionary<string,Leg>();
+        private DateTime mismatchSince;
+        internal void Bracket(string id,bool stop,OrderState state,int quantity,int filled,double price,DateTime time)
+        {
+            if (state==OrderState.Filled || state==OrderState.Cancelled)
+            {
+                if (!String.IsNullOrEmpty(id)) legs.Remove(id);
+            }
+            else if (state==OrderState.Accepted || state==OrderState.Working || state==OrderState.PartFilled)
+            {
+                if (String.IsNullOrEmpty(id) || filled<0 || filled>quantity || price<=0)
+                    throw new InvalidDataException("Malformed MES bracket acknowledgement.");
+                legs[id]=new Leg { Stop=stop, Open=quantity-filled, Price=price };
+            }
+            else return;
+            // Never extend an outstanding timeout on a repeated status callback.
+            if (Covered()) mismatchSince=DateTime.MinValue;
+            else if (mismatchSince==DateTime.MinValue) mismatchSince=time;
+        }
+        private bool Covered()
+        {
+            if (!Short && Requested==0) return true;
+            int stops=0,targets=0;
+            foreach (Leg leg in legs.Values)
+            {
+                if (!leg.Stop) targets+=leg.Open;
+                else if (Short || leg.Price==Requested) stops+=leg.Open;
+            }
+            return stops==Remaining && (!Short || targets==Remaining);
+        }
         internal bool ExitRequested;
         internal string Reason;
         private double entrySum, exitSum, firstHigh, peak;
@@ -500,7 +531,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (Filled==0) Opened=time;
             entrySum+=price*n;
             Filled+=n;
-            if (Filled==Qty) { firstHigh=peak=Entry; WaitSince=time; }
+            if (Filled==Qty) { firstHigh=peak=Entry; WaitSince=time; mismatchSince=DateTime.MinValue; }
             Record(price);
         }
 
@@ -538,17 +569,25 @@ namespace NinjaTrader.NinjaScript.Strategies
         internal void Check(DateTime time)
         {
             if (time>=Deadline.AddMinutes(1)) throw new InvalidDataException("Stale MES position.");
-            bool waiting=Filled!=Qty || ExitRequested || Exited!=0 ||
-                (Short ? StopAck<=0 || TargetAck<=0 : Requested>0 && StopAck!=Requested);
-            if (waiting && time>=WaitSince.AddSeconds(10))
-                throw new InvalidDataException("MES order, bracket acknowledgement or fill timed out.");
+            string issue=Filled!=Qty ? "entry" : ExitRequested ? "market exit" : null;
+            DateTime since=WaitSince;
+            if (issue==null)
+            {
+                if (Covered()) { mismatchSince=DateTime.MinValue; return; }
+                issue="bracket coverage";
+                if (mismatchSince!=DateTime.MinValue && mismatchSince>since) since=mismatchSince;
+            }
+            if (time>=since.AddSeconds(10))
+                throw new InvalidDataException("MES "+issue+" timed out for "+Signal.Key+
+                    " | filled="+Filled+" | exited="+Exited+" | remaining="+Remaining);
         }
         internal void Exit(DateTime time,int n,double price)
         {
             if (n<=0 || price<=0 || Filled!=Qty || Exited+n>Qty || time<Opened)
                 throw new InvalidDataException("Invalid MES exit quantity, price or time.");
-            if (Exited==0) WaitSince=time;
+            if (!ExitRequested) WaitSince=time;
             Exited+=n;
+            if (Covered()) mismatchSince=DateTime.MinValue;
             exitSum+=n*price;
             Record(price);
         }

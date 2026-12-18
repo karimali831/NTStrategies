@@ -177,6 +177,28 @@ internal static class CheckPhase6
         var shortLeg=new StructuralMesTrade(new StructuralPipe.Message(at,"Signal","AH_F",1),at);
         shortLeg.Enter(at,4,5000);
         Reject(()=>shortLeg.Check(at.AddSeconds(10)));
+        // Oct 27: two entry prices, one full 1-lot target, 3-lot bracket still valid.
+        shortLeg=new StructuralMesTrade(new StructuralPipe.Message(at,"Signal","OFF_F",1),at);
+        shortLeg.Enter(at,1,7739);
+        shortLeg.Enter(at,3,7738.75);
+        shortLeg.Bracket("s1",true,OrderState.Accepted,1,0,7751,at);
+        shortLeg.Bracket("t1",false,OrderState.Working,1,0,7721,at);
+        shortLeg.Bracket("s3",true,OrderState.Accepted,3,0,7750.75,at);
+        shortLeg.Bracket("t3",false,OrderState.Working,3,0,7720.75,at);
+        shortLeg.Check(at.AddSeconds(20));
+        DateTime partialAt=at.AddMinutes(7).AddSeconds(37);
+        shortLeg.Bracket("t1",false,OrderState.Filled,1,1,7721,partialAt);
+        shortLeg.Bracket("s1",true,OrderState.Cancelled,1,0,7751,partialAt);
+        shortLeg.Exit(partialAt,1,7721);
+        shortLeg.Check(partialAt.AddSeconds(11));
+        Need(shortLeg.Remaining==3,"must manage three contracts");
+        shortLeg.Bracket("s3",true,OrderState.Cancelled,3,0,7750.75,partialAt.AddSeconds(12));
+        Reject(()=>shortLeg.Check(partialAt.AddSeconds(23)));
+        shortLeg.Bracket("s4",true,OrderState.Accepted,3,0,7750.75,partialAt.AddSeconds(24));
+        shortLeg.Check(partialAt.AddSeconds(25));
+        shortLeg.ExitRequested=true;
+        shortLeg.WaitSince=partialAt.AddSeconds(25);
+        Reject(()=>shortLeg.Check(partialAt.AddSeconds(36)));
         var pipe=StructuralPipe.Publish("ES 12-26","test",false);
         Reject(()=>StructuralPipe.Join("MES 03-27"));
         Reject(()=>StructuralPipe.Publish("ES 12-26","duplicate",false));

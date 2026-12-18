@@ -42,7 +42,7 @@ namespace NinjaTrader.Cbi
 {
     public enum ConnectionStatus { Connected }
     public enum MarketPosition { Flat, Long, Short }
-    public enum OrderState { Accepted, Working, Filled, Cancelled, Rejected, Unknown }
+    public enum OrderState { Accepted, Working, PartFilled, Filled, Cancelled, Rejected, Unknown }
     public enum OrderAction { Buy, Sell, SellShort, BuyToCover }
     public enum ErrorCode { NoError }
     public enum EntryHandling { AllEntries }
@@ -132,7 +132,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private void Acknowledge(string tag,string name,double limit,double stop,OrderState status=OrderState.Working)
         {
             var order=new Order { Name=name, FromEntrySignal=tag, Instrument=Instrument, OrderId=name+tag };
-            OnOrderUpdate(order,limit,stop,4,0,0,status,clock,ErrorCode.NoError,"");
+            OnOrderUpdate(order,limit,stop,Position.Quantity,0,0,status,clock,ErrorCode.NoError,"");
         }
         protected void SetStopLoss(string tag,CalculationMode mode,double amount,bool simulated)
         {
