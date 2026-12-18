@@ -3,7 +3,8 @@
 
 No trade prediction, no outcome labelling or backtest. Historical native
 NinjaTrader Last text records: UTC yyyyMMdd HHmmss [fffffff];price;size
-(with optional two extra numeric columns whose meaning is NOT assumed).
+or UTC yyyyMMdd HHmmss [fffffff];last;bid;ask;size.
+Bid/ask provenance is not certified by field layout.
 One source text line == one observed LAST update, not volume contracts.
 Only original TRAIN timestamps earlier than 2025-09-01 Eastern are
 decoded. No raw .ncd binary decoder; use NinjaTrader's official text
@@ -48,7 +49,7 @@ def number(value, name, line):
     return n
 
 
-def parse_tick(line, index):
+def parse_native_tick(line, index):
     """Return UTC timestamp, 100ns residual, price, reported trade size."""
     fields = line.strip().split(";")
     if len(fields) not in (3, 5):
@@ -67,15 +68,24 @@ def parse_tick(line, index):
         tenth = int(frac[6])
     timestamp = basic.replace(tzinfo=UTC)
     price = number(fields[1], "Last price", index)
-    size = number(fields[2], "volume", index)
+    size = number(fields[-1], "volume", index)
     if price <= 0 or price % TICK:
         raise ValueError(f"line {index}: ES Last price not positive tick-aligned")
     if size <= 0 or size != size.to_integral_value():
         raise ValueError(f"line {index}: Last size must be positive integer")
-    for extra in fields[3:]:
-        if number(extra, "unclassified extra", index) < 0:
-            raise ValueError(f"line {index}: negative extra")
-    return timestamp, tenth, price, int(size), len(fields)
+    bid = ask = None
+    if len(fields) == 5:
+        bid = number(fields[2], "bid", index)
+        ask = number(fields[3], "ask", index)
+        for quote in (bid, ask):
+            if quote < 0 or quote % TICK:
+                raise ValueError(f"line {index}: negative or off-tick quote")
+    return timestamp, tenth, price, int(size), len(fields), bid, ask
+
+
+def parse_tick(line, index):
+    """Compatibility API: timestamp, residual, last, volume, field count."""
+    return parse_native_tick(line, index)[:5]
 
 
 class TickBarBuilder:
@@ -185,6 +195,10 @@ def ingest(source, contract, output, ticks_per_bar=2000, limit_rows=None):
     count=0
     short_rows=0
     full_rows=0
+    fallback_rows=0
+    missing_quote_rows=0
+    crossed_quote_rows=0
+    total_volume=0
     last_key=None
     last_dt=None
     end_guard=False
@@ -220,7 +234,7 @@ def ingest(source, contract, output, ticks_per_bar=2000, limit_rows=None):
             if instant >= CUTOFF_UTC:
                 end_guard=True
                 break
-            timestamp,tenth,price,size,field_count=parse_tick(decoded,line_num)
+            timestamp,tenth,price,size,field_count,bid,ask=parse_native_tick(decoded,line_num)
             stamp_key=(timestamp,tenth)
             if last_key is not None and stamp_key < last_key:
                 raise ValueError(f"line {line_num}: reversed tick timestamp")
@@ -238,6 +252,11 @@ def ingest(source, contract, output, ticks_per_bar=2000, limit_rows=None):
             count+=1
             short_rows+=int(field_count==3)
             full_rows+=int(field_count==5)
+            total_volume+=size
+            if field_count==5:
+                fallback_rows+=int(bid==price and ask==price+TICK)
+                missing_quote_rows+=int(bid==0 or ask==0)
+                crossed_quote_rows+=int(bid>ask and ask>0)
             row=builder.append(timestamp,price,size)
             if row is not None:
                 writer.writerow(row)
@@ -261,7 +280,15 @@ def ingest(source, contract, output, ticks_per_bar=2000, limit_rows=None):
         "tickBarSizeRecords":ticks_per_bar,
         "ticksRead":count,
         "threeFieldRecords":short_rows,
-        "fiveFieldRecordsUnclassifiedExtras":full_rows,
+        "fiveFieldRecords":full_rows,
+        "totalReportedVolume":total_volume,
+        "lastEqualsBidAskOneTickHigherRecords":fallback_rows,
+        "missingQuoteRecords":missing_quote_rows,
+        "crossedQuoteRecords":crossed_quote_rows,
+        "quoteStatus":("NO_QUOTES" if not full_rows else
+                       "SYNTHETIC_FALLBACK_PATTERN" if fallback_rows==full_rows
+                       else "UNVERIFIED_DO_NOT_USE"),
+        "quoteFeaturesAllowed":False,
         "firstUtc":first_utc.isoformat(),
         "lastUtc":last_utc.isoformat(),
         "sourceMaxGapSeconds":round(largest_gap,3),
@@ -273,7 +300,7 @@ def ingest(source, contract, output, ticks_per_bar=2000, limit_rows=None):
         "tickBarsCsv":str(csv_path),
         "warnings":[
             "NinjaTrader exported LAST record is NOT a verified bid/ask aggressor-trade stream.",
-            "Native 5-field extras are deliberately UNCLASSIFIED until their provenance and meaning are verified.",
+            "Native five-field format is timestamp;last;bid;ask;volume. Quote provenance remains unverified; never use quote-derived features or executable quote fills from this pilot.",
             "One exported Last record counts as one tick; volume is NOT used to choose bar size.",
             "Single-file pilot: does not join dated contracts, files or missing sessions, and does not audit exchange-day coverage.",
             "Tick bar EMA21 is not directly comparable to the earlier completed 5m EMA21.",

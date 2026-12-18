@@ -60,15 +60,14 @@ of the sample export. Keep large CSV/tick sources local.
 ### Integrity and feature rules
 
 - Accept exactly NinjaTrader native 3-field or 5-field Last text
-  rows: UTC 'yyyyMMdd HHmmss [fffffff]';last;size;[two extras].
+  rows: UTC 'yyyyMMdd HHmmss [fffffff]';last;size or
+  UTC 'yyyyMMdd HHmmss [fffffff]';last;bid;ask;size.
   Parse seven fractional timestamp digits preserving the final
   100ns digit for ordering (Python datetime stores microseconds).
 - Validate each ES price is positive and precisely aligned to a
   $0.25 tick; Last size is positive integer; timestamps must not
   reverse. Identical timestamps are legal.
-- Extra fields on 5-column exports are *UNCLASSIFIED*. Never claim
-  they are bid/ask, or that they establish aggressive volume,
-  unless the exact provider schema is verified.
+- NinjaTrader documents the five-column layout as last;bid;ask;volume after timestamp. The pilot counts fallback-shaped quotes (bid=last, ask=last+one tick), missing and crossed quotes. Quote provenance is never certified, even if values vary; quote features are disabled. The uploaded May 20–24 2024 sample matched the fallback shape on every record. See https://static.ninjatrader.com/support/helpGuides/nt8/importing.htm and https://docs.ninjatrader.com/ninjascript/developing_for_tick_replay.
 - Stream one source file at a time; no multi-quarter / rollover
   joins, no backfilled missing data, no data repair.
 - Build exact tick-count bars by counting raw LAST records, NOT

@@ -1,0 +1,13 @@
+# Response-first discovery v6
+
+V5 examined 192 rules across six training contracts. 156 active, only two baseline shadow-positive (+832.50 and +510 USD), zero aggregate stress-positive, zero active stress paths surviving. Do not tune or rescue those rules. The discovery layer is redesigned while immutable tick store, audit, execution reference and reserved periods remain.
+
+V6 first tests whether a causal market state predicts a cost-adjusted directional price response, without committing to arbitrary stop/target brackets. Six dimensionless descriptors from contiguous one-minute bars: 15-minute impulse, 60-minute trend and efficiency, 15-minute compression, location relative to preceding hour, relative activity. Fit 20th/80th percentile thresholds on first three contracts only. Enter a tail on a consecutive completed-minute crossing; test both directions and 15/60/120-minute responses. 72 fixed candidate rules, no hyperparameter tuning. Known close cutoff. Nonoverlap per rule via fixed horizon + five seconds even when censored or no entry. Actual tick endpoints, strictly later entry and exit at/after deadline, both with five-second wait; >60s intertick gaps or unavailable endpoints censor the observation. Last-only gross responses and 30/55 USD fee/slippage proxy. Censors separate and -400/-800 USD scenarios, not actual losses or loss bounds. No resting-limit fills.
+
+Train on ES 12-23, 03-24, 06-24 only. Select at most one rule by fixed conservative weekly score (mean weekly stress-800 scenario net minus 3.5 standard errors, descriptive, not a valid multiple-testing p-value). Minimum 60 observed responses, 12 weekly clusters, <=2% censored attempts, >=2/3 positive contracts under scenario, positive score. Include zero-trade weeks; no selection if none passes. Freeze training thresholds and rule for four previously inspected development contracts; if no rule passes, do not decode those contracts. ES 09-25 and later remain reserved. One new discovery family; one further distinct family remains before checkpoint. No actual strategy or drawdown claims from markouts. Positive result requires separately tested path-aware execution and shared-account risk. The existing conservative full-horizon bracket censoring remains unchanged for reproducibility; fix for subsequent bracket work before promotion.
+
+Run:
+    python -m unittest discover -s research/EdgeLab/tests -v
+    python .\research\EdgeLab\response_discovery_v6.py --manifest "<ingestion manifest>" --audit "<audit report>" --v5-report "<v5 report>" --output-dir "<Discovery folder>"
+
+Send edgelab-response-v6-*.json. No new export, dependencies or replay. No live orders.

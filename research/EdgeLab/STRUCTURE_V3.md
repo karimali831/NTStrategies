@@ -1,0 +1,13 @@
+# Structural discovery v3 (fixed-budget development experiment)
+
+V2 diagnostics (20.849s) show positive-score bins have negative known mean stressed outcomes for both models; unconditional MAE USD 146.58 vs ridge 147.38 and boosting 147.25. No broad ET window has positive pooled stressed known mean at the USD 20 threshold. ES 06-25 median trailing five-minute range is 17.67 ticks vs 9.75 training. Retire v1 as a deployment candidate; preserve all results.
+
+Primary research target USD 10,000 annual net below USD 2,000 trailing DD, secondary USD 5,000 under same risk. One ES. Relay-assisted sizing only separate later simulation, not a rescue or changed baseline. A USD 2,500 standalone DD fails the prop account constraint. Do not open reserve ES 09-25 or September 2025 onward.
+
+New features: 20 causal structural quantities from same audited Last ticks, including normalized 1h/4h context, direction efficiency, previous cash session levels, overnight levels, opening range, session VWAP and range position. Missing full context stays NaN. No synthetic quotes. No prior cash context across contracts or missing weekdays. Existing outcomes are reused; no new exports. Compare fixed-grid vs adaptive stop grouping (nearest 12/16/24 ticks to 1.5x recent mean 5m range), fixed gradient boosting and time-only controls, thresholds USD 20/40/60, four previous folds, 64 fits and 12 policies plus flat reference. Not a fully flexible stop model. Reused development periods are not independent. Screen thresholds: valid uncensored path, no breach, baseline DD <=1500, stress DD <2000, both >=100 closed, stress net positive; baseline net >=10000 primary, >=5000 secondary, positive smaller component. These are development totals near one year, not proven annual profits. Report all policies, no promotion. Prior screening required every fold positive; this screen instead reports all folds and does not require each positive, to avoid discarding complementary edges. Exact portfolio replay and validation required.
+
+Run from repo root using existing local reports and audited tick store:
+    python -m unittest discover -s research/EdgeLab/tests -v
+    python .\research\EdgeLab\structure_discovery_v3.py --report "<outcome report>" --manifest "<ingestion manifest>" --audit "<audit report>" --diagnostics "<v2 report>" --output-dir "<discovery folder>"
+
+Send edgelab-structure-v3-*.json. No new packages or exports. No live trading. No repeated threshold tuning. Next research family should be materially different (event-driven entries and longer horizons) if structural context shows no credible advantage. 
