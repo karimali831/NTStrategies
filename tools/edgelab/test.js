@@ -3,7 +3,7 @@
 const fs=require('node:fs'),assert=require('node:assert/strict'),vm=require('node:vm');
 const html=fs.readFileSync(process.argv[2]||__dirname+'/../../EdgeLab-Study.html','utf8');
 const [sample,engine,ui]=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
-const {reader,loadTicks,study,frame,parity}=Function(engine+';return {reader,loadTicks,study,frame,parity}')();
+const {reader,loadTicks,study,frame,parity,candles,archive,restore}=Function(engine+';return {reader,loadTicks,study,frame,parity,candles,archive,restore}')();
 let passed=0;
 function test(label,fn){fn();console.log('ok',++passed,label)}
 function native(d,h,prices,stamped=false){
@@ -26,7 +26,9 @@ test('compare shared minutes without exposing future differences',()=>{
  const x=structuredClone(samples[0]),y=structuredClone(x);
  y.bars[20].v++;y.bars.splice(30,1);y.bars[35].n--;
  assert.equal(parity(x,y,559).volume,0);
- assert.deepEqual(parity(x,y,600),{common:60,missing:1,volume:1,ohlc:0,count:1,first:'09:20'});
+ const z=structuredClone(x);z.bars.splice(5,1);
+ assert.equal(parity(x,z,600).first,'09:06');
+ assert.deepEqual(parity(x,y,600),{common:60,missing:1,volume:1,ohlc:0,count:1,first:'09:21'});
 });
 test('wrong contract, broken order and missing minutes',()=>{
  assert.throws(()=>parse(both,'MNQ 03-27.Last.txt'));
@@ -69,6 +71,36 @@ test('unknown EL1 and stamped historical use same price series',()=>{
  assert.deepEqual(study(a.bars),study(b.bars));
  assert.throws(()=>source('unknown,MNQ'));
 });
+test('clock closes, developing and clipped bars, rolling hour independent',()=>{
+ const b=samples[0].bars.slice(28);
+ assert.deepEqual(candles(b,60).map(t=>[t.from,t.end,t.until,t.status]),[[568,600,600,'Truncated'],[600,660,632,'Developing']]);
+ const s=study(b).states.at(-1);
+ assert.equal(s.closed[3],null);assert.equal(s.bias[3].dir,1);
+ assert.equal(s.closed[0].end,630);assert.equal(s.closed[0].move,4.5);
+ const split=b.slice();split.splice(34,1);
+ const g=candles(split,5).filter(t=>t.end===605);
+ assert.deepEqual(g.map(t=>t.status),['Truncated','Truncated']);
+ assert.equal(study(split).states[35].closed[0],null);
+});
+test('pivots wait for right neighbour and reset after a gap',()=>{
+ const b=parse(native('20260105',14,[1,3,2,4,3,5].flatMap(k=>Array(5).fill(20000+k))))[0].bars;
+ const run=study(b).states;
+ assert.equal(run[13].swings.length,0);assert.equal(run[14].swings[0].confirmed,555);
+ assert.equal(run[29].structure.dir,1);
+ assert.deepEqual(run[29].swings.map(t=>t.label),['H','L','HH','HL']);
+ for(let n=1;n<=b.length;n++)assert.deepEqual(study(b.slice(0,n)).states.at(-1),run[n-1]);
+ b.splice(24,1);assert.equal(study(b).states.at(-1).swings.length,0);
+});
+test('ES native Last only, no NQ ledger, real file edges and archive validation',()=>{
+ const es=parse(both,'ES 06-24.Last.txt');
+ assert.equal(es[0].contract,'ES 06-24');assert.deepEqual(study(es[0].bars,false).log,[]);
+ assert.throws(()=>parse(['20260105 140000;100;110;90;105;3'],'ES 06-24.Last.txt'));
+ const tail=both.slice(2);tail[0]=tail[0].replace('22000.5;1','22000.5;900');
+ const trimmed=parse(tail)[0];assert.equal(trimmed.bars[0].m,541);assert.ok(trimmed.bars[0].pocVol<900);
+ const saved=archive(es);
+ assert.deepEqual(restore(saved),es);assert.throws(()=>restore(saved.replace('ES 06-24','<b>')));
+ assert.throws(()=>restore(saved.replace('[540,','[-1,')));
+});
 class Element{
  constructor(){this.dataset={};this.children=[];this.style={};this.value='';this.files=[]}
  replaceChildren(...items){this.children=items}
@@ -90,11 +122,24 @@ test('UI startup, stepping, all intervals and data sources',()=>{
    assert.ok(!/undefined|NaN|Infinity/.test(el.plot.innerHTML+el.narrative.innerHTML+el.stats.innerHTML));
  }
 });
+test('inspect bar, reset crosshair, close labels and ES study only',()=>{
+ run('data.push({...data[0],contract:"ES 06-24",source:"historical_last"});selectDay(data.length-1);interval=60;go(40)');
+ assert.equal(el.views.children.length,1);assert.equal(run('log.length'),0);
+ assert.ok(el.inspect.innerHTML.includes('Developing')||el.inspect.innerHTML.includes('Truncated'));
+ el.hair=new Element();el.plot.firstElementChild={getBoundingClientRect:()=>({width:852,height:402,top:0,left:0})};
+ el.plot.onpointermove({clientX:30,clientY:134});assert.ok(el.hair.innerHTML.includes('line'));assert.ok(el.inspect.innerHTML.includes('Vol '));
+ el.plot.onpointerleave();assert.equal(el.hair.innerHTML,'');
+ run('data.pop();options();selectDay(0)');
+});
 async function check(){
  const file=new File([both.join('\r\n')],'NQ 03-27.Last.txt');
  await el.files.onchange({target:{files:[file]}});
  assert.equal(run('day.date'),'20260105');assert.equal(run('data.length'),JSON.parse(sample).length+4);
  console.log('ok',++passed,'browser File loader and session selector');
+ const batch=new File([archive(parse(both,'ES 06-24.Last.txt'))],'sessions.elbars');
+ for(let i=0;i<2;i++)await el.files.onchange({target:{files:[batch]}});
+ assert.equal(run('data.length'),JSON.parse(sample).length+6);
+ console.log('ok',++passed,'reload minute archive, skip exact duplicates');
  if(process.argv[3]){
    const text=fs.readFileSync(process.argv[3],'utf8');
    const actual=(await loadTicks(new File([text],'ticks.csv')))[0];
@@ -107,7 +152,7 @@ async function check(){
    assert.deepEqual(study(hist.bars),study(actual.bars));
    assert.equal(parity(actual,hist,959).ohlc,0);
    await el.files.onchange({target:{files:[new File([nt],'NQ 03-27.Last.txt')]}});
-   assert.equal(el.pair.hidden,false); assert.ok(el.pair.textContent.includes('OHLC 0'));
+   assert.equal(el.pair.hidden,false); assert.ok(el.pair.innerHTML.includes('OHLC 0'));
    console.log('ok',++passed,'re-encoded December UTC Last vs actual EL1, identical states');
  }
 }
