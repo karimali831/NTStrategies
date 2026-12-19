@@ -1,0 +1,460 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'">
+<title>Ninjex EdgeLab · Session study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf1f5;color:#172d42;font:14px/1.48 system-ui,Segoe UI,sans-serif;font-variant-numeric:tabular-nums}header{background:#102739;color:#fff}header>div,main{max-width:1460px;margin:auto;padding:16px 2.5vw}.row,nav,.group{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.row{justify-content:space-between}b{font-weight:650}header b{font-size:21px;letter-spacing:-.7px}header em{color:#68dbbe;font-style:normal}.logo{background:#204759;border-radius:9px;padding:7px;display:flex}.meta,small{color:#566b7d;font-size:12px}header small{color:#b6cfda}h1,h2,h3,p{margin:0}h1{font-size:24px;letter-spacing:-.65px}h2{font-size:17px;letter-spacing:-.3px}h3,.caps{font-size:11px;font-weight:740;letter-spacing:1.1px;text-transform:uppercase;color:#506779}button,select,.file{background:white;border:1px solid #d4dfe7;border-radius:7px;color:#213b4d;font:inherit;font-weight:570;cursor:pointer;padding:7px 12px;max-width:100%}button:disabled{opacity:.4;cursor:default}button:hover,.on,.primary,button.primary,.file{background:#106e61;color:white;border-color:#106e61}.file{background:#a2edd6;color:#123c37;padding:9px 15px}.file:focus-within{outline:2px solid white}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #659dff}input[type=file]{position:absolute;opacity:0;width:1px;height:1px}section,details,article{background:white;border:1px solid #dbe3eb;border-radius:13px;min-width:0}.stack{display:grid;gap:14px}.panes{display:grid;grid-template-columns:minmax(0,2.15fr) minmax(312px,1fr);gap:14px}.frames,.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.frames article{padding:14px 17px}.frames strong{font-size:18px;letter-spacing:-.3px}.frames span{font-size:12px}.track{height:4px;background:#e7edf2;border-radius:4px;margin:10px 0 6px;position:relative}.track:before{content:'';height:8px;width:1px;background:#627d94;position:absolute;left:50%;top:-2px}.track i{height:4px;position:absolute;background:currentColor}.up{color:#007661}.down{color:#b3412a}.flat{color:#826110}.idle{color:#667987}.pad{padding:17px}.tag{font-size:12px;background:#edf1f6;border-radius:6px;padding:4px 8px;font-weight:680}.gold{background:#fff2d4;color:#855407}.good{background:#e1f7ef;color:#046753}.red{background:#ffebe4;color:#a73c24}.plot{background:#102739;border-radius:9px;overflow:hidden;position:relative;margin:12px 0}.plot svg{display:block;width:100%;min-height:244px}.ticker{font-weight:730;font-size:19px}.controls{display:grid;grid-template-columns:auto auto 1fr auto;gap:8px;align-items:center}.controls button{padding:6px 10px}.controls input{width:100%;min-width:0;accent-color:#087865}.chartNav button{font-size:12px;padding:4px 8px}.foot{margin-top:10px}.stats{margin-top:16px;gap:5px}.stats b{font-size:17px;display:block}.text{font-size:14px;line-height:1.54}.text p{margin-top:5px}.text div{margin-top:14px}.text h2{font-size:21px;line-height:1.24}.reason{padding:12px;border-radius:8px;background:#f0f5f8}.hint{border-left:3px solid #c08925;padding-left:11px}summary{cursor:pointer;font-weight:660}.scroll{overflow:auto;max-height:325px;margin-top:8px}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:13px}th,td{padding:9px 12px;border-bottom:1px solid #e5ebf0}th{position:sticky;top:0;color:#5b6f80;background:#f5f8fa;font-size:12px}td:first-child,th:first-child{text-align:left}td button{padding:3px 7px}details p{margin-top:10px;max-width:98ch}#status:empty{display:none}#status{font-weight:570;white-space:pre-wrap}.notice{color:#5c7080;font-size:12px}.nowrap{white-space:nowrap}#scope{font-weight:600}#tip{min-height:19px}footer{color:#526d7e;font-size:12px}
+@media(max-width:1000px){.panes{grid-template-columns:1fr}.frames{gap:6px}.frames article{padding:11px}.pad{padding:13px}.text{font-size:15px}}@media(max-width:720px){.frames{grid-template-columns:1fr 1fr}.stats{grid-template-columns:1fr 1fr}.frames strong{font-size:16px}header small{display:none}.controls{grid-template-columns:auto auto 1fr auto}.controls button{font-size:13px}.plot svg{min-height:0}.plot{overflow-x:auto}.plot svg{min-width:580px}main{padding:12px}.pad{padding:11px}h1{font-size:20px}select{font-size:13px}.file{font-size:12px}.row{gap:6px}.stack{gap:10px}}
+</style></head><body>
+<header><div class="row"><div class="group"><span class="logo"><svg width="23" height="23" viewBox="0 0 24 24"><path d="M2 17L8 10L12 14L21 4M13 20L22 11" stroke="#88ebca" stroke-width="3" fill="none"/></svg></span><b>Ninjex <em>EdgeLab</em></b><small> / &nbsp; Session study</small></div><div class="group"><small>Offline · No orders</small><label class="file">＋ Load NQ ticks<input id="files" type="file" multiple accept=".txt,.csv"></label></div></div></header>
+<main class="stack">
+<div class="row"><div><h1 id="title">NQ market replay</h1><div class="meta" id="source"></div></div><div class="group"><select id="sessions" aria-label="Session"></select><button id="export">Save journal</button></div></div>
+<div role="status" id="status"></div><section id="pair" class="pad" hidden></section>
+<div class="row"><h3>Directional bias · Rolling windows</h3><small id="asof"></small></div>
+<div class="frames" id="frames"></div>
+<div class="panes">
+<section class="pad"><div class="row"><div class="group"><span class="ticker" id="price"></span><span id="chg"></span></div><nav class="chartNav" id="intervals"></nav></div>
+<div class="plot" id="plot"></div>
+<div class="row meta" id="tip"></div>
+<div class="controls foot"><button aria-label="Previous minute" id="prev">−1m</button><button id="play" class="primary">Play</button><input id="cursor" type="range" min="0" aria-label="Replay cursor"><button aria-label="Next minute" id="next">+1m</button></div>
+<div class="row foot"><b id="now"></b><div class="group chartNav"><button id="jump">Next change</button><button id="end">End</button></div></div>
+<div class="stats" id="stats"></div></section>
+<section class="pad text" id="narrative" aria-live="polite"></section></div>
+<section class="pad"><div class="row"><h2>Decision journal</h2><div class="group chartNav" id="views"></div></div><div id="stats2" class="foot"></div><div id="journal" class="scroll"></div><p class="meta foot">Only completed minutes are visible. One NQ · Last-price proxy · 2-second entry delay · 1 tick per side · $5 round trip. Educational simulation.</p></section>
+<details class="pad"><summary>How to load historical data and interpret the study</summary>
+<p><b>Input.</b> Choose one or several uncompressed NinjexEdgeLabCapture EL1 CSVs or NinjaTrader Last tick exports named like <b>NQ 03-27.Last.txt</b>. Keep the original filenames. Native semicolon-delimited three- and five-field exports use UTC. They convert to Eastern time with daylight saving. For a large archive use one week at a time. Each date and contract is separate. Files stay local. When historical data and Market Replay cover the same date and expiry, the first matching source is compared on overlapping minute bars up to the cursor. Warm-up and volume history may differ. The two illustrative sessions are generated examples.</p>
+<p><b>Coverage.</b> Uses 07:00–16:00 ET. Include at least 60 minutes of earlier data. The first and last minute are trimmed when the first print is over three seconds late or the last is before second 57. Empty minutes reset directional history and cancel pending or open simulations as unscored. The volume profile continues across gaps, so treat those days cautiously. Missing events inside a minute cannot be ruled out.</p>
+<p><b>Bias.</b> Net move divided by high–low range over the latest 5, 15, 30 or 60 completed minutes. At least 40% up or down indicates direction. Smaller moves mean indecision. These rolling readings can change every minute. The chart groups candles on clock intervals and outlines the unfinished group. Gold shows the current highest-volume price in the capture, blue the cumulative VWAP. Level visits require a separation of 15% of recent median range or half a point. A visit alone does not establish resistance.</p>
+<p><b>Control.</b> Compare the last five minutes with the preceding 15–30 minutes. Wait when average range reaches 1.6× the earlier median, wick share reaches 55%, or close-path efficiency falls below 42%. Direction requires the 5m and 15m windows to agree, no available longer frame to oppose, and the latest body to agree. Volume and the developing price profile inform the narrative only. The descriptive break and retest checks use the last 15 completed minutes and remember the initial break for up to 10 minutes. Delta is contextual only for declared replay or operator-confirmed EL1 history. Native Last exports and unknown sources stay price-and-volume only.</p>
+<p><b>Shadow entries.</b> From 09:30 ET, after two consecutive aligned readings, use the first Last print 2–3 seconds into the next minute. Missed fills are logged. Stop distance is 1.5× the last five minutes’ mean range rounded up to a tick, minimum one point. Stop gaps use the worse open. Otherwise exit at next minute's first print after loss of control, five held bars or the end-of-day cutoff. Open trades at the file boundary remain unscored. The reference ignores available account risk. It may exceed any real loss budget. All estimates exclude queue, spread and depth modelling. There is no broker or Relay connection.</p>
+<p><b>Research only.</b> These are versioned, explainable starter heuristics. No trained model, accuracy guarantee or funded account eligibility is implied. Review bad calls alongside good ones. A click on a journal time rewinds the chart. Save the full journal only after reaching the end.</p></details>
+<footer>EL-03 · Research preview 1 &nbsp; / &nbsp; All times Eastern &nbsp; / &nbsp; No external services</footer>
+</main>
+<script id="sample" type="application/json">[]</script>
+<script id="engine">
+'use strict';
+// Price-only decisions. Trade volume, VWAP and the evolving profile add context.
+// EL1 clock is already ET. Native Last timestamps are UTC, including historical DST.
+const clock=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:2});
+const sum=a=>a.reduce((x,y)=>x+y,0);
+const hi=a=>Math.max(...a.map(b=>b.h)),lo=a=>Math.min(...a.map(b=>b.l));
+const last=a=>a[a.length-1];
+const median=a=>{let s=a.slice().sort((a,b)=>a-b);return (s[Math.floor(s.length/2)]+s[Math.floor((s.length-1)/2)])/2};
+const biasSpans=[5,15,30,60];
+const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',hourCycle:'h23'});
+function reader(name){
+ let mode,contract,source,line=0,prev='',day='',offset=0,session,b,leader,volumes;
+ const sessions=[];
+ function close(){
+   if(!b)return;
+   b.poc=leader;b.pocVol=volumes.get(leader);
+   session.bars.push(b);b=null;
+ }
+ function read(row){
+   if(!row.trim())return;
+   line++;
+   if(!mode){
+     row=row.replace(/^\uFEFF/,'');
+     const el=/^EL1,(NQ (?:03|06|09|12)-\d\d),(declared_market_replay|declared_stamped_history|unknown),ET$/.exec(row);
+     if(el){mode='el';contract=el[1];source=el[2];return}
+     const nt=/^NQ[ _](03|06|09|12)-(\d\d)\.Last(?:\(\d+\))?\.txt$/i.exec(name);
+     if(!nt)throw Error('Choose NQ EL1 CSV or an NQ 03-27.Last.txt style export.');
+     mode='nt';contract='NQ '+nt[1]+'-'+nt[2];source='historical_last';
+   }
+   if(mode==='el'&&line===2){
+     if(row!=='seq,time_et,last,bid,ask,volume')throw Error('Unrecognised EL1 header');
+     return;
+   }
+   let ts,p,q,bid,ask;
+   if(mode==='el'){
+     const f=row.split(',');
+     if(f.length!==6||+f[0]!==line-2)throw Error('Broken event sequence');
+     ts=f[1];p=+f[2];bid=+f[3];ask=+f[4];q=+f[5];
+   }else{
+     const f=row.split(';');
+     if(f.length!==3&&f.length!==5)throw Error('Expected Last ticks, not bars');
+     ts=f[0];p=+f[1];q=+last(f);
+   }
+   if(!/^\d{8} [012]\d[0-5]\d[0-5]\d(?:[ .]\d{1,7})?$/.test(ts)||+ts.slice(9,11)>23)throw Error('Invalid tick time');
+   const key=ts.slice(0,15)+ts.slice(16).padEnd(7,'0');
+   if(key<prev)throw Error('Tick time reversed');
+   prev=key;
+   const d=ts.slice(0,8);
+   if(day!==d){
+     day=d;
+     const noon=new Date(Date.UTC(+d.slice(0,4),+d.slice(4,6)-1,+d.slice(6),12));
+     if(noon.toISOString().slice(0,10).replaceAll('-','')!==d)throw Error('Invalid date');
+     offset=mode==='el'?0:60*(+ny.format(noon)-12);
+   }
+   const m=+ts.slice(9,11)*60+(+ts.slice(11,13))+offset;
+   if(m<420||m>=960)return;
+   if(!Number.isSafeInteger(p*4)||p<=0||!Number.isSafeInteger(q)||q<=0)throw Error('Invalid NQ price or trade size');
+   const sec=+ts.slice(13,15)+Number('0.'+ts.slice(16));
+   if(!session||session.date!==d){
+     close();session={date:d,contract,source,bars:[]};sessions.push(session);
+     volumes=new Map();leader=null;
+   }
+   if(!b||m!==b.m){
+     close();b={m,o:p,h:p,l:p,c:p,v:0,d:mode==='el'&&source!=='unknown'?0:null,n:0,pv:0,delay:null,first:sec,end:sec};
+   }
+   if(b.d!==null){
+     if(!(bid>0&&ask>bid&&Number.isFinite(ask)))b.d=null;
+     else b.d+=p===ask?q:p===bid?-q:0;
+   }
+   b.n++;b.end=sec;b.v+=q;b.pv+=q*p;b.c=p;b.h=Math.max(p,b.h);b.l=Math.min(p,b.l);
+   if(sec>=2){
+     if(!b.delay)b.delay={price:p,sec,high:p,low:p};
+     b.delay.high=Math.max(p,b.delay.high);b.delay.low=Math.min(p,b.delay.low);
+   }
+   volumes.set(p,(volumes.get(p)||0)+q);
+   if(leader===null||volumes.get(p)>volumes.get(leader))leader=p;
+ }
+ return {push(row){try{read(row)}catch(e){throw Error('Line '+line+' · '+e.message)}},
+ finish(){close();
+   for(const s of sessions){
+     // Conservative edge trim for captures started or stopped mid-minute.
+     if(s.bars.length&&s.bars[0].first>3)s.bars.shift();
+     if(s.bars.length&&last(s.bars).end<57)s.bars.pop();
+   }
+   const usable=sessions.filter(s=>s.bars.length>=5);
+   if(!usable.length)throw Error('Need at least five minutes between 07:00 and 16:00 ET.');
+   return usable;
+ }};
+}
+async function loadTicks(file,progress=()=>{}){
+ if(/\.partial$/i.test(file.name))throw Error('Wait for the recorder to close.');
+ const r=reader(file.name), decoder=new TextDecoder(),chunk=2**20;
+ let tail='';
+ for(let offset=0;offset<file.size;offset+=chunk){
+   const bytes=await file.slice(offset,offset+chunk).arrayBuffer();
+   const lines=(tail+decoder.decode(bytes,{stream:true})).split(/\r?\n/);
+   tail=lines.pop();
+   if(tail.length>256)throw Error('Unexpected format. Extract the CSV or Last text first.');
+   for(const line of lines)r.push(line);
+   progress(Math.min(100,Math.round(100*(offset+chunk)/file.size)));
+ }
+ if(tail)r.push((tail+decoder.decode()).trimEnd());
+ return r.finish();
+}
+// Each frame is a rolling span ending at the current completed minute.
+function frame(a,n){
+ if(a.length<n)return {n,dir:null};
+ const w=a.slice(-n),range=hi(w)-lo(w),move=last(w).c-w[0].o;
+ const strength=range?move/range:0;
+ return {n,dir:Math.abs(strength)>=.4?Math.sign(move):0,move,strength};
+}
+function levelInfo(a,level){
+ const w=a.slice(-90);
+ let tests=0,armed=true,below=0,above=0;
+ const pad=Math.max(.5,median(w.slice(-15).map(b=>b.h-b.l))*.15);
+ for(const b of w){
+   if(armed&&b.l<=level&&b.h>=level){
+     tests++;armed=false;
+   }
+   if(!armed&&(b.h<level-pad||b.l>level+pad)){
+     if(b.h<level-pad)below++;else above++;
+     armed=true;
+   }
+ }
+ const price=last(a).c;
+ return {level,tests,below,above,minutes:w.length,role:price<level-pad?'overhead':price>level+pad?'below':'contested'};
+}
+function readState(a){
+ const b=last(a),w=a.slice(-5),span=sum(w.map(t=>t.h-t.l)),move=b.c-w[0].o;
+ const wicks=span?1-sum(w.map(t=>Math.abs(t.c-t.o)))/span:1;
+ const path=sum(w.map((t,i)=>Math.abs(t.c-(i?w[i-1].c:t.o))));
+ const efficiency=path?Math.abs(move)/path:0;
+ const bias=biasSpans.map(n=>frame(a,n));
+ const prior=a.slice(-35,-5).map(t=>t.h-t.l);
+ const ratio=prior.length>=15?span/5/Math.max(.25,median(prior)):null;
+ const hot=ratio!==null&&ratio>=1.6, messy=wicks>=.55;
+ const range=efficiency<.42||bias[0].dir===0;
+ const dir=bias[0].dir||0;
+ const support=a.length>15?lo(a.slice(-16,-1)):null,resistance=a.length>15?hi(a.slice(-16,-1)):null;
+ const breakDir=a.length<=15?0:b.c>resistance?1:b.c<support?-1:0;
+ let reason,signal=0;
+ if(a.length<20)reason='Building context';
+ else if(hot)reason='High volatility';
+ else if(messy)reason='Heavy wicks';
+ else if(range)reason='Two-sided range';
+ else if(bias[1].dir!==dir)reason='Short frames disagree';
+ else if(bias.slice(2).some(f=>f.dir===-dir))reason='Higher frame opposes';
+ else if(dir*(b.c-b.o)<=0)reason='Momentum paused';
+ else {reason=dir===1?'Buyers in control':'Sellers in control';signal=dir}
+ const profile=levelInfo(a,b.poc);
+ return {bias,wicks,efficiency,ratio,hot,messy,range,signal,reason,profile,breakDir,support,resistance,avg:span/w.length};
+}
+// Fixed one-NQ research ledger. Fill on the following minute, never at the decision close.
+// Last prices make the control identical on both sources. No executable quote assumption.
+function study(bars){
+ let a=[],pending=null,position=null,previous=0,net=0,pv=0,volume=0,broken=null;
+ const log=[],states=[];
+ for(let i=0;i<bars.length;i++){
+   const b=bars[i],gap=i>0&&b.m!==bars[i-1].m+1;
+   let event=null;
+   if(gap){
+     if(position||pending)event={type:'Unscored',why:'Gap in coverage',dir:(position||pending).dir};
+     pending=position=broken=null;previous=0;a=[];pv=volume=0;
+   }
+   function exit(px,why){
+     const fill=px-position.dir*.25;
+     const pnl=(fill-position.entry)*20*position.dir-5;
+     event={...position,type:'Exit',why,fill,pnl};net+=pnl;position=null;
+   }
+   if(position){
+     if(position.leave)exit(b.o,position.leave);
+     else if(position.dir>0?b.l<=position.stop:b.h>=position.stop)
+       exit(position.dir>0?Math.min(position.stop,b.o):Math.max(position.stop,b.o),'Protective stop');
+   }
+   if(pending){
+     const t=b.delay;
+     if(!t||t.sec>3)event={type:'Missed',dir:pending.dir,why:'No timely print'};
+     else{
+       const entry=t.price+pending.dir*.25;
+       position={...pending,entry,entryET:clock(b.m)+':'+t.sec.toFixed(3).padStart(6,'0'),stop:entry-pending.dir*pending.distance,opened:i};
+       event={...position,type:'Entry',why:'Second aligned minute'};
+       if(position.dir>0?t.low<=position.stop:t.high>=position.stop)exit(position.stop,'Protective stop');
+     }
+     pending=null;
+   }
+   a.push(b);pv+=b.pv;volume+=b.v;
+   const s=readState(a);s.vwap=pv/volume;s.gap=gap;
+   if(broken&&(i-broken.i>10||broken.dir*(b.c-broken.price)<0))broken=null;
+   if(broken&&i>broken.i&&(broken.dir>0?b.l<=broken.price:b.h>=broken.price)
+       &&broken.dir*(b.c-broken.price)>0)s.retest=broken;
+   if(a.length>15&&s.breakDir&&(!broken||broken.dir!==s.breakDir))broken={i,dir:s.breakDir,price:s.breakDir>0?s.resistance:s.support};
+   s.broken=broken;
+   const allowed=b.m>=570&&b.m<955;
+   if(position){
+     if(!s.signal||s.signal!==position.dir)position.leave='Control faded';
+     else if(i-position.opened>=4||b.m>=958)position.leave='Time limit';
+   }else if(!event&&allowed&&s.signal&&previous===s.signal){
+     pending={dir:s.signal,distance:Math.max(1,Math.ceil(1.5*s.avg*4)/4),decision:b.m+1};
+   }
+   previous=s.signal;
+   s.action=position?(position.leave?'Exit pending':'Holding'):(pending?'Entry pending':!allowed?'Observe':s.signal?'Confirming':'Wait');
+   s.dir=(position||pending||{}).dir||0;
+   if(event)log.push({...event,i});
+   states.push({...s,net,position:position&&{...position},event,pending:pending&&{...pending}});
+ }
+ return {states,log};
+}
+
+
+// Compare raw bar evidence over the shared time span, independent of warm-up.
+function parity(a,b,through){
+ if(a.date!==b.date||a.contract!==b.contract)throw Error('Different contract or day');
+ const map=new Map(b.bars.map(v=>[v.m,v]));
+ const start=Math.max(a.bars[0].m,b.bars[0].m),end=Math.min(through,last(a.bars).m,last(b.bars).m);
+ const out={common:0,missing:0,ohlc:0,volume:0,count:0,first:null};
+ for(const t of a.bars){
+   if(t.m<start||t.m>end||!map.has(t.m))continue;
+   const u=map.get(t.m);
+   out.common++;
+   if(['o','h','l','c'].some(k=>t[k]!==u[k]))out.ohlc++;
+   if(t.v!==u.v)out.volume++;
+   if(t.n!==u.n)out.count++;
+   if(!out.first&&(out.ohlc||out.volume||out.count))out.first=clock(t.m);
+ }
+ out.missing=Math.max(0,end-start+1-out.common);
+ return out;
+}
+
+</script>
+<script>
+const $=s=>document.getElementById(s);
+const pct=n=>Math.round(n*100)+'%', price=n=>n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const sign=n=>(n>0?'+':'')+fmt(n), money=n=>(n<0?'−':'')+'$'+fmt(Math.abs(n));
+const side=d=>d===1?'Long':d===-1?'Short':'', color=d=>d===null?'idle':d>0?'up':d<0?'down':'flat';
+const tag=(label,kind='')=>'<span class="tag '+kind+'">'+label+'</span>';
+function example(kind){
+ const bars=[];let p=20000;
+ for(let i=0;i<120;i++){
+   const o=p,run=kind===0,late=i>=75&&i<90;
+   const move=run?(i%6===0?-1:2+i%3):(i%2?-1:1)*(late?12:3);
+   const tail=run?.5:late?14:5;
+   p+=move;
+   bars.push({m:510+i,o,h:Math.max(o,p)+tail,l:Math.min(o,p)-tail,c:p,
+     v:800+i,n:500,pv:(800+i)*(o+p)/2,d:null,poc:20000,pocVol:0,
+     delay:{price:o,sec:2,low:Math.min(o,p)-tail,high:Math.max(o,p)+tail}});
+ }
+ return {contract:'Synthetic',date:kind?'Range & shock':'Orderly rise',source:'example',bars};
+}
+const data=JSON.parse($('sample').textContent).concat([example(0),example(1)]);
+const names={example:'Illustrative candles · synthetic',historical_last:'Historical Last · price and volume',unknown:'EL1 · unverified quotes',declared_market_replay:'Market Replay · declared',declared_stamped_history:'Historical · stamps declared'};
+let day,bars,states,log,index,peer,interval=1,timer=null,view='Changes';
+function options(){
+ $('sessions').replaceChildren(...data.map((s,i)=>{
+   let id=s.date.replace(/^(....)(..)(..)$/, '$1-$2-$3');
+   return new Option((i+1)+' · '+id+' · '+s.contract,i);
+ }));
+}
+function selectDay(i){
+ stop();day=data[i];bars=day.bars;
+ peer=data.find(s=>s.contract===day.contract&&s.date===day.date&&
+   ((day.source==='declared_market_replay')!==(s.source==='declared_market_replay')));
+ $('pair').hidden=!peer;({states,log}=study(bars));
+ $('sessions').value=i;$('cursor').max=bars.length-1;
+ $('title').textContent=day.contract+'  /  '+day.date.replace(/^(....)(..)(..)$/, '$1-$2-$3');
+ $('source').textContent=names[day.source]+'   ·   '+clock(bars[0].m)+'–'+clock(last(bars).m+1)+' ET   ·   '+bars.length+' min'+(states.some(s=>s.gap)?' · Gaps detected, review only':'');
+ const focus=bars.findIndex(t=>t.m>=629);
+ go(day.source==='example'?84:focus>=0?focus:Math.min(59,bars.length-1));
+}
+const modes={1:'1m',5:'5m',15:'15m',30:'30m',60:'60m'};
+function buttons(el,choices,active,callback){
+ $(el).replaceChildren(...choices.map(([id,label])=>{
+  const b=document.createElement('button');b.textContent=label;b.className=String(active)===String(id)?'on':'';
+  b.onclick=()=>callback(id);return b;
+ }));
+}
+function plot(){
+ const shown=bars.slice(0,index+1),s=states[index],groups=[];
+ shown.forEach((b,i)=>{
+   const id=Math.floor(b.m/interval);
+   if(!groups.length||last(groups).id!==id||states[i].gap)groups.push({...b,id,start:b.m,i,events:[]});
+   else{const g=last(groups);g.h=Math.max(b.h,g.h);g.l=Math.min(b.l,g.l);g.c=b.c;g.v+=b.v;g.i=i}
+   if(states[i].event)last(groups).events.push(states[i].event);
+ });
+ const g=groups.slice(-96),poc=s.profile.level;
+ const H=Math.max(hi(g),poc,...g.map(b=>states[b.i].vwap));
+ const L=Math.min(lo(g),poc,...g.map(b=>states[b.i].vwap));
+ const step=725/Math.max(9,g.length),width=Math.min(22,step*.68);
+ const x=i=>20+(i+.5)*step,y=p=>24+(H-p)*286/Math.max(1,H-L);
+ let svg='<svg viewBox="0 0 846 395" role="img" aria-label="Historical candles, evolving VWAP and current highest-volume price">';
+ const line=(x1,y1,x2,y2,c,dash='')=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+c+'" stroke-dasharray="'+dash+'"/>';
+ const txt=(a,b,t,c='#b6cad8',anchor='start')=>'<text x="'+a+'" y="'+b+'" font-size="13" fill="'+c+'" text-anchor="'+anchor+'">'+t+'</text>';
+ for(let k=0;k<=4;k++){
+   let p=Math.round((L+(H-L)*k/4)*4)/4;
+   svg+=line(15,y(p),747,y(p),'#284154')+txt(757,y(p)+5,price(p));
+ }
+ const top=Math.max(...g.map(b=>b.v)),stride=Math.max(1,Math.ceil(g.length/7));
+ let path='';
+ g.forEach((b,i)=>{
+   let cx=x(i),up=b.c>=b.o,c=up?'#57d2b3':'#ff8d72',v=32*b.v/top;
+   if(!(i%stride))svg+=txt(cx,383,clock(b.start),'#adc3d1','middle');
+   path+=(i===0||states[b.i].gap?'M':'L')+cx+' '+y(states[b.i].vwap)+' ';
+   let partial=b.start%interval!==0||(bars[b.i].m+1)%interval!==0;
+   svg+='<g><title>'+clock(b.start)+'–'+clock(bars[b.i].m+1)+' ET · O '+b.o+' H '+b.h+' L '+b.l+' C '+b.c+' · '+fmt(b.v)+' contracts'+(partial?' · partial':'')+'</title>';
+   svg+=line(cx,y(b.h),cx,y(b.l),c)+'<rect x="'+(cx-width/2)+'" y="'+y(Math.max(b.o,b.c))+'" width="'+width+'" height="'+Math.max(1,Math.abs(y(b.c)-y(b.o)))+'" stroke="'+c+'" fill="'+(partial?'#102739':c)+'"/>';
+   svg+='<rect x="'+(cx-width/2)+'" width="'+width+'" y="'+(361-v)+'" height="'+v+'" fill="'+c+'" opacity=".55"/></g>';
+   if(b.events.length)svg+='<circle cx="'+cx+'" cy="'+(y(b.h)-7)+'" r="3" fill="white"/>';
+ });
+ svg+='<path d="'+path+'" fill="none" stroke="#80adff" stroke-width="1.7"/>';
+ svg+=line(15,y(poc),747,y(poc),'#ffd576','6 4');
+ const by=Math.min(305,Math.max(18,y(poc)));
+ svg+='<rect x="750" y="'+(by-11)+'" width="89" height="23" rx="4" fill="#ffd576"/>'+txt(794,by+5,price(poc),'#102739','middle');
+ $('plot').innerHTML=svg+'</svg>';
+ if(innerWidth<720)$('plot').scrollLeft=$('plot').scrollWidth;
+ $('tip').innerHTML='<span>Gold · volume peak &nbsp; / &nbsp; Blue · VWAP &nbsp; / &nbsp; Dot · trade event</span><span>Bar start · ET</span>';
+}
+function story(s,b){
+ const trend=s.breakDir>0?'above': 'below', level=s.breakDir>0?s.resistance:s.support;
+ const test=s.profile,flags=[];
+ const context=(s.bias[0].dir&&s.bias[0].dir===s.bias[1].dir)?
+  'The 5m and 15m windows lean '+(s.bias[0].dir>0?'bullish':'bearish')+'. ':
+  (s.bias[1].dir===null?'Short history. ':'No 5m / 15m alignment. ');
+ const location='Price is '+(b.c===s.vwap?'at':fmt(Math.abs(b.c-s.vwap))+' points '+(b.c<s.vwap?'below':'above'))+' capture VWAP.';
+ if(s.hot)flags.push(tag('High volatility','red'));
+ if(s.messy)flags.push(tag('Heavy wicks','gold'));
+ if(s.range)flags.push(tag('Range','gold'));
+ if(s.gap)flags.push(tag('Data gap','red'));
+ let structure=s.retest?'Price revisited '+price(s.retest.price)+' and closed '+(s.retest.dir<0?'back below':'back above')+' it.':
+   s.breakDir&&s.bias[1].dir!==null?'Close '+trend+' the prior 15-minute '+(s.breakDir>0?'high':'low')+' of '+price(level)+'.':
+   s.bias[1].dir!==null?'Prior 15-minute range '+price(s.support)+' – '+price(s.resistance)+'.':'Waiting for 15 complete minutes of structure.';
+ let profile=fmt(b.pocVol)+' contracts at '+price(b.poc)+'. '+test.tests+' distinct '+(test.tests===1?'visit':'visits')+' in the last '+test.minutes+' bars. ';
+ if(test.tests>1)profile+=test.below>=2&&test.role==='overhead'?test.below+' departures below the level suggest resistance. Watch for a reclaim.':test.above>=2&&test.role==='below'?test.above+' departures above the level suggest support. Watch for a breakdown.':test.role==='overhead'?'Repeated tests, now below. Watch for a reclaim.':test.role==='below'?'Now above repeated tests. Watch if buyers defend it.':'Price is still testing this level.';
+ else profile+='Highest volume so far. '+(test.role==='contested'?'Price is near this level.':'Watch the next approach.');
+ const rules={'Building context':'Wait for 20 uninterrupted minutes before assessing volatility.',
+ 'High volatility':'Ranges are expanding. Wait for activity to settle before looking for continuation.',
+ 'Heavy wicks':'Wicks account for '+pct(s.wicks)+' of the last five candles’ total range. Wait for cleaner closes.',
+ 'Two-sided range':'Price is making too little progress relative to its path. Wait for a directional push.',
+ 'Short frames disagree':'The 5m and 15m readings do not agree. Wait for alignment.',
+ 'Higher frame opposes':'At least one longer window still points the other way.',
+ 'Momentum paused':'The latest candle body does not support continuation.'};
+ let decision=s.pending?'Two aligned readings. Check the next minute for a delayed entry. Stop distance '+fmt(s.pending.distance)+' points ('+money(20*s.pending.distance)+' before costs and gaps).':
+  s.position?s.position.leave?'Exit at the next minute’s first print. '+s.position.leave+'.':'Simulated entry '+price(s.position.entry)+' · stop '+price(s.position.stop)+'.':
+  rules[s.reason]||'Watch the next close for continued agreement.';
+ if(!s.position&&!s.pending&&s.action==='Confirming'&&s.event)decision='A trade event just occurred. Reassess on the next close.';
+ if(s.action==='Observe')decision='Outside the entry window. '+decision;
+ if(day.source==='example')profile='Synthetic reference level for display only. Load a real session for traded volume at price.';
+ const delta=b.d===null?'Price and volume only.':('Last minute delta '+sign(b.d)+'. '+(b.d*(b.c-b.o)<0?'Price moved against the flow.':''));
+ $('narrative').innerHTML='<h3>Market read · '+clock(b.m+1)+' ET</h3><div class="row"><h2>'+s.reason+'</h2>'+tag(s.action+' '+side(s.dir),s.dir<0?'red':s.dir?'good':'gold')+'</div>'+
+  (flags.length?'<div class="group">'+flags.join('')+'</div>':'')+
+  '<div><h3>Structure</h3><p>'+context+structure+' '+location+' '+delta+'</p></div><div><h3>Volume peak</h3><p>'+profile+'</p></div><div class="reason"><h3>Decision</h3><p>'+decision+'</p></div>';
+}
+function change(i){
+ const a=states[i],p=states[i-1];
+ return !p||a.reason!==p.reason||a.event||a.retest||a.breakDir||a.pending||a.gap;
+}
+function journal(){
+ const s=states[index],events=log.filter(t=>t.i<=index),closed=events.filter(t=>t.type==='Exit');
+ $('stats2').innerHTML='<b>1 NQ</b> · '+closed.length+' closed · '+closed.filter(e=>e.pnl>0).length+' profitable · <b class="'+color(Math.sign(s.net))+'">'+money(s.net)+' net</b> · '+(s.position?'Open position excluded':s.pending?'Awaiting next minute':'Flat')+(day.source==='example'?' · Synthetic exercise':'');
+ let body='',trades=view==='Trades';
+ for(let i=index;i>=0;i--){
+  let state=states[i],t=state.event;
+  if(trades?!t:!change(i))continue;
+  const cells=trades?[t.type,side(t.dir),t.entryET||'—',t.entry==null?'—':price(t.entry),t.fill==null?'—':price(t.fill),t.why,t.pnl==null?'—':money(t.pnl)]:
+    [price(bars[i].c),state.reason,state.retest?'Retest '+fmt(state.retest.price):state.breakDir&&state.bias[1].dir!==null?(state.breakDir>0?'Break up':'Break down'):'—',state.action, t?t.type+' '+side(t.dir):'—'];
+  body+='<tr><td><button data-at="'+i+'">'+clock(bars[i].m+1)+'</button></td>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+ }
+ $('journal').innerHTML=body?'<table><thead><tr>'+(trades?['As of ET','Event','Side','Filled ET','Entry','Exit','Reason','Net']:['As of ET','Close','Conditions','Structure','Decision','Event']).map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table>':'No trade events up to this minute.';
+ $('journal').scrollTop=0;
+}
+function go(n){
+ index=Math.max(0,Math.min(n,bars.length-1));
+ const s=states[index],b=bars[index],d=b.c-bars[0].o;
+ $('cursor').value=index;$('prev').disabled=index===0;$('next').disabled=$('end').disabled=$('jump').disabled=index===bars.length-1;
+ $('now').textContent=clock(b.m+1)+' ET  ·  '+(index+1)+' / '+bars.length;
+ $('price').textContent=price(b.c);$('chg').innerHTML=tag(sign(d)+' pts since start',d>=0?'good':'red');
+ $('asof').textContent='As of '+clock(b.m+1)+' ET · Closed minutes only';
+ $('frames').innerHTML=s.bias.map(f=>{
+   const v=(f.strength||0)*50;
+   return '<article><div class="row"><b>'+f.n+'m</b><strong class="'+color(f.dir)+'">'+(f.dir===null?'Warming up':f.dir>0?'↗ Bullish':f.dir<0?'↘ Bearish':'↔ Indecision')+'</strong></div><div class="track"><i class="'+color(f.dir)+'" style="width:'+Math.abs(v)+'%;left:'+(50+Math.min(0,v))+'%"></i></div><span class="meta">'+(f.dir===null?'Need '+f.n+' consecutive bars':sign(f.move)+' pts · '+pct(Math.abs(f.strength))+' of range')+'</span></article>';
+ }).join('');
+ $('stats').innerHTML=[['Volatility',s.ratio===null?'Warm-up':s.ratio.toFixed(2)+'×'],['Wick share',pct(s.wicks)],['Efficiency',pct(s.efficiency)],['VWAP',price(s.vwap)]].map(([label,value])=>'<div><small>'+label+'</small><b>'+value+'</b></div>').join('');
+ buttons('intervals',Object.entries(modes),interval,id=>{interval=+id;go(index)});
+ buttons('views',['Changes','Trades'].map(x=>[x,x]),view,v=>{view=v;go(index)});
+ if(peer){
+   const cmp=parity(day,peer,b.m);
+   $('pair').textContent=cmp.common?'Source check · '+cmp.common+' shared minutes · mismatches in OHLC '+cmp.ohlc+
+     ', volume '+cmp.volume+', trade count '+cmp.count+' · missing '+cmp.missing+
+     (cmp.first?' · first difference '+cmp.first+' ET':'')+'. Quote sequence unverified.':
+     'No overlapping minutes yet.';
+ }
+ story(s,b);plot();journal();if(index===bars.length-1)stop();
+}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='Play'}
+function manual(i){stop();go(i)}
+$('prev').onclick=()=>manual(index-1);$('next').onclick=()=>manual(index+1);
+$('end').onclick=()=>manual(bars.length-1);$('cursor').oninput=e=>manual(+e.target.value);
+$('jump').onclick=()=>{let i=index+1;while(i<bars.length-1&&!change(i))i++;manual(i)};
+$('sessions').onchange=e=>selectDay(+e.target.value);
+$('journal').onclick=e=>{if(e.target.dataset.at!=null)manual(+e.target.dataset.at)};
+$('play').onclick=()=>{
+ if(timer){stop();return}
+ if(index===bars.length-1)go(0);
+ $('play').textContent='Pause';timer=setInterval(()=>go(index+1),650);
+};
+$('files').onchange=async e=>{
+ stop();const files=Array.from(e.target.files);e.target.disabled=true;
+ const errors=[];let initial=data.length;
+ try{
+   for(const f of files){
+     try{
+       const results=await loadTicks(f,p=>$('status').textContent='Reading '+f.name+' · '+p+'%');
+       for(const s of results)data.push(s);
+     }catch(err){errors.push(f.name+' · '+err.message)}
+   }
+   if(data.length>initial){options();selectDay(initial)}
+   $('status').textContent=['Loaded '+(data.length-initial)+' sessions.',...errors].join('\n');
+ }finally{e.target.disabled=false;e.target.value=''}
+};
+$('export').onclick=()=>{
+ stop();const obj={version:'EL03.1',day:day.date,contract:day.contract,source:day.source,
+   through:clock(bars[index].m+1),scope:'One NQ research proxy, no orders',minutes:bars.slice(0,index+1).map((b,i)=>({closeET:clock(b.m+1),bar:b,read:states[i]}))};
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(obj)],{type:'application/json'}));a.download='EdgeLab-'+day.contract.replaceAll(' ','-')+'-'+day.date.replace(/\W/g,'')+'-'+(bars[index].m+1)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+};
+options();selectDay(0);
+
+</script></body></html>
