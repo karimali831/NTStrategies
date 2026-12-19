@@ -21,6 +21,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "I selected Market Replay (not Historical)", GroupName = "Source", Order = 1)]
         public bool ConfirmMarketReplay { get; set; }
 
+        [NinjaScriptProperty]
+        [Display(Name = "Historical with provider-confirmed bid/ask stamps", GroupName = "Source", Order = 2)]
+        public bool ConfirmStampedHistorical { get; set; }
+
         protected override void OnStateChange()
         {
             if (State == State.SetDefaults)
@@ -30,6 +34,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Calculate = Calculate.OnBarClose;
                 IsExitOnSessionCloseStrategy = false;
                 ConfirmMarketReplay = false;
+                ConfirmStampedHistorical = false;
             }
             else if (State == State.Realtime)
             {
@@ -46,13 +51,21 @@ namespace NinjaTrader.NinjaScript.Strategies
                             Print(Name + " | No capture. Requires Playback101, ET and NQ or MNQ.");
                             return;
                         }
+                        if (ConfirmMarketReplay && ConfirmStampedHistorical)
+                        {
+                            Print(Name + " | No capture. Select only one source.");
+                            return;
+                        }
+                        string source = ConfirmMarketReplay ? "declared_market_replay" :
+                            ConfirmStampedHistorical ? "declared_stamped_history" : "unknown";
+                        string label = Instrument.FullName.Replace(' ', '_') + "_" + source + "_";
                         string folder = Path.Combine(NinjaTrader.Core.Globals.UserDataDir,
-                            "NinjexData", Name, Guid.NewGuid().ToString("N"));
+                            "NinjexData", Name, label + Guid.NewGuid().ToString("N"));
                         Directory.CreateDirectory(folder);
-                        path = Path.Combine(folder, "ticks.csv");
+                        path = Path.Combine(folder, label + "ticks.csv");
                         writer = new StreamWriter(path + ".partial", false, new UTF8Encoding(false), 65536);
                         writer.WriteLine("EL1," + Instrument.FullName + "," +
-                            (ConfirmMarketReplay ? "declared_market_replay" : "unknown") + ",ET");
+                            source + ",ET");
                         writer.WriteLine("seq,time_et,last,bid,ask,volume");
                         Print(Name + " | " + Instrument.FullName + " | " + path);
                     }
@@ -70,7 +83,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         if (!failed && rows > 0)
                         {
                             File.Move(path + ".partial", path);
-                            Print(Name + " | Closed " + rows + " trades | " + path);
+                            Print(Name + " | Closed " + rows + " Last events | " + path);
                         }
                         else Print(Name + " | Incomplete capture, discard partial file.");
                     }

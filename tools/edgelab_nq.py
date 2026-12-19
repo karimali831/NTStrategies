@@ -14,7 +14,8 @@ SECOND = 10_000_000
 MINUTE = 60 * SECOND
 OPEN = 570 * MINUTE  # timestamps in ET
 END = OPEN + 120 * MINUTE
-TICK_DOLLARS = 0.50  # MNQ
+TICK_DOLLARS = {"NQ": 5.0, "MNQ": 0.50}
+TRUSTED = {"declared_market_replay", "declared_stamped_history"}
 
 
 class Print(NamedTuple):
@@ -48,7 +49,7 @@ def stream(path, symbol, audit):
         rows = csv.reader(f)
         schema, instrument, source, zone = next(rows, [])
         if (schema, zone) != ("EL1", "ET") or not re.fullmatch(symbol + r" (03|06|09|12)-\d{2}", instrument):
-            raise ValueError(f"expected EL1 {symbol} quarterly ET capture")
+            raise ValueError(f"expected EL1 {symbol} quarterly ET capture, selected {instrument} in {path}")
         if next(rows, []) != "seq,time_et,last,bid,ask,volume".split(","):
             raise ValueError("wrong header")
         audit.update(instrument=instrument, source=source, trades=0, volume=0,
@@ -95,15 +96,15 @@ class Risk:
     floor: float = 48000
     fraction: float = .05
     cap: float = 100
-    max_qty: int = 3
-    fee: float = 2
+    fee: float = 5
+    micro_fee: float = 2
     slip: int = 1
     delay_ms: int = 2000
 
     def validate(self):
         if not all(math.isfinite(v) for v in asdict(self).values()) or not (
                 self.balance > self.floor >= 0 and 0 < self.fraction <= 1 and
-                self.cap > 0 and self.max_qty > 0 and self.fee >= 0 and self.slip >= 0
+                self.cap > 0 and self.micro_fee >= 0 and self.fee >= 0 and self.slip >= 0
                 and 0 < self.delay_ms < 60000):
             raise ValueError("invalid scenario settings")
 
@@ -111,7 +112,10 @@ class Risk:
 def flow(tape):
     buy = sum(p.size for p in tape if p.price == p.ask)
     sell = sum(p.size for p in tape if p.price == p.bid)
-    return dict(volume=sum(p.size for p in tape), at_ask=buy, at_bid=sell,
+    return dict(open=tape[0].price/4, close=tape[-1].price/4,
+                high=max(p.price for p in tape)/4, low=min(p.price for p in tape)/4,
+                trades=len(tape), mean_spread_ticks=round(sum(p.ask-p.bid for p in tape)/len(tape), 5),
+                volume=sum(p.size for p in tape), at_ask=buy, at_bid=sell,
                 delta=buy-sell, change_ticks=tape[-1].price-tape[0].price)
 
 
@@ -121,22 +125,25 @@ def plan(signal, context, cutoff, cash, floor, risk):
     row = dict(signal, decision_et=f"{cutoff//MINUTE//60:02}:{cutoff//MINUTE%60:02}",
                balance=cash, floor=floor, budget=budget, side=side,
                reason="prior minute NQ ask volume minus bid volume", status="skip")
-    if not side or not budget:
-        return dict(row, why="neutral" if not side else "no cushion")
+    if not side:
+        return dict(row, why="neutral", advisory="skip")
     stop = min(p.price for p in context)-1 if side > 0 else max(p.price for p in context)+1
     ref = (context[-1].ask if side > 0 else context[-1].bid) + side*risk.slip
     distance = (ref-stop)*side
     if distance <= 0:
-        return dict(row, why="invalid stop")
-    per = (distance+risk.slip)*TICK_DOLLARS+risk.fee
-    qty = min(risk.max_qty, int(budget/per))
-    row.update(stop=stop/4, target=(ref+side*2*distance)/4, qty=qty, planned_risk=qty*per)
-    if not qty:
-        return dict(row, why="insufficient budget")
-    return dict(row, status="planned")
+        return dict(row, why="invalid stop", advisory="skip")
+    # The reference trade always uses one NQ. This scenario never gates the model.
+    per = (distance+risk.slip)*TICK_DOLLARS["NQ"]+risk.fee
+    micro = (distance+risk.slip)*TICK_DOLLARS["MNQ"]+risk.micro_fee
+    advisory = "NQ" if per <= budget else "MNQ" if micro <= budget else "skip"
+    return dict(row, stop=stop/4, target=(ref+side*2*distance)/4, qty=1,
+                planned_risk=per, micro_risk_estimate=micro, advisory=advisory, status="planned")
 
 
-def settle(row, tape, cutoff, risk):
+def settle(row, tape, cutoff, risk, symbol="NQ"):
+    fee = risk.fee if symbol == "NQ" else risk.micro_fee
+    tick = TICK_DOLLARS[symbol]
+    row = dict(row, symbol=symbol)
     if row["status"] != "planned":
         return row
     side, qty = row["side"], row["qty"]
@@ -144,21 +151,21 @@ def settle(row, tape, cutoff, risk):
     due = cutoff + risk.delay_ms*10000
     first = next((p for p in tape if p.t >= due), None)
     horizon = next((p for p in tape if p.t >= cutoff + MINUTE), None)
-    if not first or not horizon or first.t-due > SECOND or horizon.t-cutoff-MINUTE > SECOND:
+    if not first or not horizon or first.t >= cutoff+MINUTE or first.t-due > SECOND or horizon.t-cutoff-MINUTE > SECOND:
         return dict(row, status="skip", why="missing timely quotes")
     entry = (first.ask if side > 0 else first.bid) + side*risk.slip
-    cost = (side*(entry-stop)+risk.slip)*TICK_DOLLARS+risk.fee
-    if (cost*qty > row["budget"] or side*(entry-stop) <= 0 or side*(target-entry) <= 0
+    cost = (side*(entry-stop)+risk.slip)*tick+fee
+    if (side*(entry-stop) <= 0 or side*(target-entry) <= 0
             or any(side*((p.bid if side > 0 else p.ask)-stop) <= 0 or
                    side*((p.bid if side > 0 else p.ask)-target) >= 0
                    for p in tape[:tape.index(first)+1])):
-        return dict(row, status="skip", why="invalidated or over budget before fill")
+        return dict(row, status="skip", why="invalidated before fill")
 
     def liquidation(p):
         return (p.bid if side > 0 else p.ask)-side*risk.slip
 
     def net(px):
-        return round(qty*((px-entry)*side*TICK_DOLLARS-risk.fee), 4)
+        return round(qty*((px-entry)*side*tick-fee), 4)
 
     moves = []
     for p in tape:
@@ -208,7 +215,7 @@ def run(nq, mnq=None, risk=Risk()):
         data["MNQ"] = {}
         micro = buckets(stream(mnq, "MNQ", data["MNQ"]))
     cash, floor = risk.balance, risk.floor
-    journal, bars = [], []
+    journal, bars, micro_rows = [], [], []
     for i, tape in enumerate(nq_minutes):
         m = next(micro) if mnq else []
         if not tape or (mnq and not m):
@@ -216,54 +223,95 @@ def run(nq, mnq=None, risk=Risk()):
         start = OPEN+i*MINUTE
         signal = flow(tape)
         bars.append(dict(signal, minute_et=f"{start//MINUTE//60:02}:{start//MINUTE%60:02}"))
-        if not mnq:
-            continue
         if i % 5 == 0:
             cutoff = start+MINUTE
-            candidate = plan(signal, m, cutoff, cash, floor, risk)
+            candidate = plan(signal, tape, cutoff, cash, floor, risk)
         elif i % 5 == 1:
-            future = m
+            future, micro_future = tape, m
         elif i % 5 == 2:
-            result = settle(candidate, future+m, cutoff, risk)
+            result = settle(candidate, future+tape, cutoff, risk)
             journal.append(result)
             cash = round(cash+result.get("net", 0), 4)
-            floor = max(floor, cash-(risk.balance-risk.floor))  # closed balance trail
-    blocks = []
-    for symbol, a in data.items():
-        if a["source"] != "declared_market_replay":
-            blocks.append(symbol+" unverified source")
+            floor = max(floor, cash-(risk.balance-risk.floor))
+            if mnq:
+                # Same NQ levels and decision time, independent MNQ execution proxy.
+                micro_plan = dict(candidate)
+                for key in ("balance", "floor", "advisory", "planned_risk", "micro_risk_estimate"):
+                    micro_plan.pop(key, None)
+                micro_rows.append(settle(micro_plan, micro_future+m, cutoff, risk, "MNQ"))
+
+    def issues(a):
+        problems = []
+        if a["source"] not in TRUSTED:
+            problems.append("unverified source")
         if not a["start_ok"] or not a["end_ok"] or a["max_gap_s"] > 10:
-            blocks.append(symbol+" incomplete coverage or gap >10s")
+            problems.append("incomplete coverage or gap >10s")
         if a["bad_quotes"]:
-            blocks.append(symbol+" invalid bid/ask stamps")
-    if mnq and (data["NQ"]["day"] != data["MNQ"]["day"] or
-                data["NQ"]["instrument"].split()[1] != data["MNQ"]["instrument"].split()[1]):
-        blocks.append("day or expiry mismatch")
-    report = dict(version="EL1", feeds=data, blocked=blocks,
-                  notice="Source is operator-declared. No inference of quote provenance or actual fills.")
-    if blocks:
-        for a in data.values():
-            # Unverified quotes cannot support a directional volume classification.
+            problems.append("invalid bid/ask stamps")
+        if problems:
             for key in ("at_ask", "at_bid", "unclassified"):
                 del a[key]
+        return problems
+
+    def summarize(rows):
+        closed = [r for r in rows if r["status"] == "closed"]
+        count = len(closed)
+        hits = sum(r["signed_mid_ticks_60s"] > 0 for r in closed)
+        wins = sum(r["net"] > 0 for r in closed)
+        return dict(closed=count, skipped=len(rows)-count, direction_correct=hits,
+                    flat=sum(r["signed_mid_ticks_60s"] == 0 for r in closed),
+                    profitable=wins, net=round(sum(r["net"] for r in closed), 4),
+                    directional_pct=round(100*hits/count, 2) if count else None,
+                    win_pct=round(100*wins/count, 2) if count else None,
+                    exit_value=round(sum(r["exit_value"] for r in closed), 4))
+
+    blocks = issues(data["NQ"])
+    report = dict(version="EL1.1", feeds=data, blocked=blocks,
+                  notice="Source is operator-declared. One NQ research only. Relay retains account routing.")
+    if blocks:
+        report["price_volume"] = [{k: b[k] for k in ("minute_et", "open", "high", "low", "close", "trades", "volume", "change_ticks")} for b in bars]
         return report
-    report["nq_minutes"] = bars
+    report.update(nq_minutes=bars, reference="1 NQ",
+                  benchmark="five-minute sampling of prior minute delta sign, no AI",
+                  scenario=asdict(risk), journal=journal, summary=summarize(journal))
     if mnq:
-        closed = [r for r in journal if r["status"] == "closed"]
-        report.update(benchmark="five-minute sampling of prior minute delta sign, no AI",
-                      scenario=asdict(risk), journal=journal, summary=dict(
-                          closed=len(closed), skipped=len(journal)-len(closed),
-                          direction_correct=sum(r["signed_mid_ticks_60s"] > 0 for r in closed),
-                          flat=sum(r["signed_mid_ticks_60s"] == 0 for r in closed),
-                          profitable=sum(r["net"] > 0 for r in closed),
-                          net=round(cash-risk.balance, 4),
-                          directional_pct=round(100*sum(r["signed_mid_ticks_60s"] > 0 for r in closed)/len(closed), 2) if closed else None,
-                          win_pct=round(100*sum(r["net"] > 0 for r in closed)/len(closed), 2) if closed else None,
-                          exit_value=round(sum(r["exit_value"] for r in closed), 4)))
+        errors = issues(data["MNQ"])
+        if (data["NQ"]["day"] != data["MNQ"]["day"] or
+                data["NQ"]["instrument"].split()[1] != data["MNQ"]["instrument"].split()[1]):
+            errors.append("day or expiry mismatch")
+        report["mnq_check"] = dict(blocked=errors)
+        if not errors:
+            report["mnq_check"].update(journal=micro_rows, summary=summarize(micro_rows))
     return report
 
 
-def pick_files():
+def compare(reference, historical):
+    """Compare two NQ runs without guessing whether historical quotes are genuine."""
+    original, other = reference["feeds"]["NQ"], historical["feeds"]["NQ"]
+    if (original["day"], original["instrument"]) != (other["day"], other["instrument"]):
+        raise ValueError("comparison requires identical NQ day and expiry")
+    if original["source"] != "declared_market_replay" or other["source"] == original["source"]:
+        raise ValueError("choose Market Replay NQ first, then Historical NQ")
+    a = reference.get("nq_minutes") or reference["price_volume"]
+    b = historical.get("nq_minutes") or historical["price_volume"]
+    result = dict(replay=original, historical=other,
+                  volume_mismatches=sum(x["volume"] != y["volume"] for x,y in zip(a,b)),
+                  ohlc_mismatches=sum(any(x[k] != y[k] for k in ("open","high","low","close"))
+                                      for x,y in zip(a,b)),
+                  move_mismatches=sum(x["change_ticks"] != y["change_ticks"] for x,y in zip(a,b)),
+                  blocked=reference["blocked"]+historical["blocked"])
+    if not result["blocked"]:
+        result.update(spread_mismatches=sum(x["mean_spread_ticks"] != y["mean_spread_ticks"] for x,y in zip(a,b)),
+                      fill_mismatches=sum(any(x.get(k) != y.get(k) for k in ("status","entry","exit","exit_reason"))
+                                        for x,y in zip(reference["journal"],historical["journal"])),
+                      delta_mismatches=sum(x["delta"] != y["delta"] for x,y in zip(a,b)),
+                      side_mismatches=sum(x["side"] != y["side"] for x,y in
+                                          zip(reference["journal"], historical["journal"])),
+                      replay_summary=reference["summary"], historical_summary=historical["summary"])
+    return result
+
+
+def pick_files(compare_mode=False):
     # Windows Python with Tk. Keep both data and results outside the repo.
     from tkinter import Tk, filedialog
     from datetime import datetime
@@ -271,20 +319,19 @@ def pick_files():
     root.withdraw()
     folder = Path.home()/"Documents"/"NinjaTrader 8"/"NinjexData"/"NinjexEdgeLabCapture"
     files = []
-    for symbol in ("NQ", "MNQ"):
-        title = "Choose "+symbol+" ticks.csv"
-        if files:
-            title += " (Cancel for NQ audit only)"
+    titles = ["Choose NQ Market Replay CSV", "Choose same-session NQ Historical CSV"] if compare_mode else ["Choose NQ ticks CSV (one NQ)"]
+    for title in titles:
         path = filedialog.askopenfilename(title=title, initialdir=str(folder),
                                           filetypes=[("EdgeLab", "*.csv")])
         if not path:
-            if not files:
-                raise SystemExit("Cancelled")
-            break
+            raise SystemExit("Cancelled")
         files.append(path)
         folder = Path(path).parent.parent
     root.destroy()
     output = Path(files[0]).parent/("report_"+datetime.now().strftime("%Y%m%d_%H%M%S")+".json")
+    if compare_mode:
+        files.insert(1, "--compare")
+        output = output.with_name("comparison_"+output.name)
     return files+["--out", str(output)]
 
 
@@ -292,17 +339,28 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("nq", type=Path)
     parser.add_argument("mnq", nargs="?", type=Path)
+    parser.add_argument("--compare", type=Path, help="same-day NQ Historical CSV")
     parser.add_argument("--out", type=Path, required=True)
     for key, val in asdict(Risk()).items():
         parser.add_argument("--"+key.replace("_", "-"), type=int if key in
-                            ("max_qty", "slip", "delay_ms") else float, default=val)
-    opts = vars(parser.parse_args(pick_files() if sys.argv[1:] == ["--pick"] else None))
+                            ("slip", "delay_ms") else float, default=val)
+    args = sys.argv[1:]
+    if args in (["--pick"], ["--pick-compare"]):
+        args = pick_files(args == ["--pick-compare"])
+    opts = vars(parser.parse_args(args))
+    other = opts.pop("compare")
+    if other and opts["mnq"]:
+        parser.error("use either MNQ or an NQ source comparison")
     dest = opts.pop("out")
     try:
-        result = run(opts.pop("nq"), opts.pop("mnq"), Risk(**opts))
+        nq, mnq = opts.pop("nq"), opts.pop("mnq")
+        risk = Risk(**opts)
+        result = run(nq, mnq, risk)
+        if other:
+            result = compare(result, run(other, risk=risk))
         with dest.open("x", encoding="utf-8") as f:
             json.dump(result, f, indent=2, allow_nan=False)
-        print(dest, result.get("summary", result["feeds"]))
+        print(dest, result.get("summary", result.get("feeds", result)))
         if result["blocked"]:
             parser.error(", ".join(result["blocked"]))
     except (OSError, ValueError, csv.Error) as exc:

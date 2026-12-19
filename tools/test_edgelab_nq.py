@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from edgelab_nq import OPEN, SECOND, Print, Risk, flow, plan, run, settle
+from edgelab_nq import OPEN, SECOND, Print, Risk, compare, flow, plan, run, settle
 
 
 def tick(sec, bid, ask=None, sell=False):
@@ -34,7 +34,7 @@ class Pilot(unittest.TestCase):
         r = settle(self.row, tape, OPEN, self.risk)
         self.assertEqual(r["entry"], 10000.50)
         self.assertEqual(r["signed_mid_ticks_60s"], 1)
-        self.assertEqual(r["net"], -9)
+        self.assertEqual(r["net"], -15)
         self.assertEqual(r["exit_value"], 0)
 
     def test_gap_and_first_touch(self):
@@ -56,8 +56,10 @@ class Pilot(unittest.TestCase):
 
     def test_risk_caps_and_expiry(self):
         r = plan(flow(self.context), self.context, OPEN, 48010, 48000, self.risk)
-        self.assertEqual(r["status"], "skip")
-        self.assertEqual(self.row["qty"], 3)
+        self.assertEqual(r["status"], "planned")
+        self.assertEqual(r["advisory"], "skip")
+        self.assertEqual(self.row["advisory"], "MNQ")
+        self.assertEqual(self.row["qty"], 1)
         for tape in ([tick(1, 39800), tick(2, 40000), tick(60, 40000)],
                      [tick(5, 40000), tick(60, 40000)]):
             self.assertEqual(settle(self.row, tape, OPEN, self.risk)["status"], "skip")
@@ -70,13 +72,17 @@ class Pilot(unittest.TestCase):
             r = run(nq, mnq)
             self.assertEqual(len(r["nq_minutes"]), 120)
             self.assertEqual(r["summary"]["closed"], 24)
-            self.assertEqual(r["summary"]["net"], -252)
-            self.assertEqual(r["journal"][1]["balance"], 49989.5)
-            self.assertNotIn("journal", run(nq))
+            self.assertEqual(r["summary"]["net"], -480)
+            self.assertEqual(r["journal"][1]["balance"], 49980)
+            self.assertEqual(r["mnq_check"]["summary"]["net"], -84)
+            self.assertEqual(r["journal"], run(nq)["journal"])
+            self.assertEqual(r["reference"], "1 NQ")
+            self.assertEqual(r["journal"][0]["advisory"], "NQ")
             for kwargs in (dict(expiry="06-27"), dict(mode="unknown"), dict(bad=True)):
                 bad = run(nq, sample("MNQ", tmp, **kwargs))
-                self.assertTrue(bad["blocked"])
-                self.assertNotIn("journal", bad)
+                self.assertTrue(bad["mnq_check"]["blocked"])
+                self.assertNotIn("journal", bad["mnq_check"])
+                self.assertEqual(bad["journal"], r["journal"])
 
     def test_repeat_and_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,6 +104,41 @@ class Pilot(unittest.TestCase):
         for token in ("EnterLong", "EnterShort", "SubmitOrder", "SetStopLoss",
                       "SetProfitTarget", "Account.Submit", "Account.CreateOrder", "HttpClient"):
             self.assertNotIn(token, src)
+
+    def test_sources_and_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = run(sample("NQ", tmp))
+            b = run(sample("NQ", tmp, "declared_stamped_history"))
+            self.assertEqual(compare(a,b)["delta_mismatches"], 0)
+            self.assertEqual(compare(a,b)["side_mismatches"], 0)
+            b["nq_minutes"][0]["delta"] *= -1
+            self.assertEqual(compare(a,b)["delta_mismatches"], 1)
+            with self.assertRaises(ValueError):
+                compare(b,a)
+            b["feeds"]["NQ"]["day"] = "20261217"
+            with self.assertRaises(ValueError):
+                compare(a,b)
+            for kw in (dict(mode="unknown"), dict(mode="declared_stamped_history",bad=True)):
+                u = run(sample("NQ", tmp, **kw))
+                self.assertTrue(u["blocked"])
+                self.assertNotIn("journal", u)
+                self.assertNotIn("delta", u["price_volume"][0])
+                self.assertNotIn("side_mismatches", compare(a,u))
+
+    def test_one_nq_is_invariant_to_advisory_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nq = sample("NQ", tmp)
+            normal = run(nq)
+            small = run(nq, risk=Risk(cap=1))
+            self.assertEqual(small["summary"], normal["summary"])
+            self.assertTrue(all(x["advisory"] == "skip" and x["qty"] == 1
+                                for x in small["journal"]))
+
+    def test_instrument_mixup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for symbol in ("MNQ", "MES"):
+                with self.assertRaisesRegex(ValueError,"expected EL1 NQ"):
+                    run(sample(symbol, tmp))
 
     def test_corrupt(self):
         with tempfile.TemporaryDirectory() as tmp:
