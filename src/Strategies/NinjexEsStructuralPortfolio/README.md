@@ -1,5 +1,7 @@
 # ES structural portfolio
 
+[Structural Lab](../../../tools/structural_lab.md) runs offline from the repository root via **Structural-Lab.cmd**. It supports the v1 archive, recorded RTH signals and dated Last exports. The research controls never place orders or change these Playback101 strategies.
+
 **Start here for [Phase 6 long replay, the paired ES/MES settings and the 13-expiry run schedule](LONG-REPLAY.md).** Use NinjexMesStructuralPlayback on a second matching chart for seven-MES longs with optional four-MES shorts. For ES-only comparison use the capture mode in that guide. The steps below describe the original one-ES control.
 
 Use `NinjexEsStructuralPortfolio` for the frozen 1.0.0 reference. It writes simulated trades and never sends orders. Use **NinjexEsStructuralPlayback** on any dated quarterly ES chart with **Playback101 only**. New instances follow the Playback dates by default. The order switch defaults to off.
