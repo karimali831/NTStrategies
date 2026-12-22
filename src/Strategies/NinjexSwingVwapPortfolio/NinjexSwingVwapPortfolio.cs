@@ -1,5 +1,5 @@
-// EdgeLab V6E.1 research preview. MNQ 5-minute Last chart. Playback101 only.
-// Regenerate the expiry and model selection using the included offline builder.
+// EdgeLab V6E.2 research preview. MNQ 5-minute Last chart. Playback101 only.
+// Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
@@ -134,30 +134,41 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name="Allow Playback101 orders", GroupName="Research", Order=1)]
         public bool EnablePlaybackOrders {get;set;}
 
-        bool Gate(){
-            return State==State.Realtime && EnablePlaybackOrders && Account!=null &&
-                Account.Name=="Playback101" && Account.Connection!=null &&
-                NinjaTrader.Cbi.Connection.PlaybackConnection!=null &&
-                (object.ReferenceEquals(Account.Connection,NinjaTrader.Cbi.Connection.PlaybackConnection) ||
-                 (Account.Connection.Options!=null && (Account.Connection.Options.Name=="Playback Connection" ||
-                  Account.Connection.Options.Name=="Playback"))) &&
-                Account.Connection.Status==ConnectionStatus.Connected &&
-                StartBehavior==StartBehavior.WaitUntilFlat && SetOrderQuantity==SetOrderQuantity.Strategy &&
-                RealtimeErrorHandling==RealtimeErrorHandling.StopCancelClose &&
-                Instrument.FullName=="MNQ "+Expiry;
+        // Check order permissions at startup, before orders and during exposure.
+        // A market data callback may be for NQ. Only the primary MNQ series trades.
+        string GateProblem(){
+            if(State!=State.Realtime)return "Strategy is not realtime";
+            if(!EnablePlaybackOrders)return "Allow Playback101 orders is off";
+            if(Account==null || Account.Name!="Playback101")return "Requires Playback101 account";
+            var connection=Account.Connection;
+            if(connection==null)return "No account connection";
+            var playback=NinjaTrader.Cbi.Connection.PlaybackConnection;
+            if(playback==null)return "Playback connection unavailable";
+            if(!object.ReferenceEquals(connection,playback)){
+                var options=connection.Options;
+                if(options==null || (options.Name!="Playback Connection" && options.Name!="Playback"))
+                    return "Account connection is not Playback";
+            }
+            var status=connection.Status;
+            if(status!=ConnectionStatus.Connected)return "Playback status="+status;
+            if(StartBehavior!=StartBehavior.WaitUntilFlat)return "Requires WaitUntilFlat";
+            if(SetOrderQuantity!=SetOrderQuantity.Strategy)return "Requires strategy order quantity";
+            if(RealtimeErrorHandling!=RealtimeErrorHandling.StopCancelClose)return "Requires StopCancelClose";
+            if(BarsArray[0].Instrument.FullName!="MNQ "+Expiry)return "Primary must be MNQ "+Expiry;
+            return null;
         }
         bool Flat(){
             if(Position==null || PositionAccount==null || Position.MarketPosition!=MarketPosition.Flat ||
                PositionAccount.MarketPosition!=MarketPosition.Flat)return false;
             lock(Account.Orders)foreach(Order o in Account.Orders)
-                if(o.Instrument!=null && o.Instrument.FullName==Instrument.FullName &&
+                if(o.Instrument!=null && o.Instrument.FullName==BarsArray[0].Instrument.FullName &&
                    o.OrderState!=OrderState.Filled && o.OrderState!=OrderState.Cancelled && o.OrderState!=OrderState.Rejected)return false;
             return true;
         }
         protected override void OnStateChange(){
             if(State==State.SetDefaults){
                 Name="NinjexSwingVwapPortfolio";
-                Description="V6E.1 | 5 min | Frozen V6 Control | "+Expiry+" | "+Models+" | policy "+Policy+" | Playback101 research";
+                Description="V6E.2 | 5 min | Frozen V6 Control | "+Expiry+" | "+Models+" | policy "+Policy+" | Playback101 research";
                 Calculate=Calculate.OnBarClose;
                 EntriesPerDirection=1; BarsRequiredToTrade=1;
                 EntryHandling=EntryHandling.AllEntries;
@@ -183,12 +194,15 @@ namespace NinjaTrader.NinjaScript.Strategies
             }else if(State==State.Realtime){
                 string dir=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
                 Directory.CreateDirectory(dir);
-                string path=Path.Combine(dir,"V6E1-"+Expiry+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".csv");
+                string path=Path.Combine(dir,"V6E2-"+Expiry+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".csv");
                 writer=new StreamWriter(path,false);writer.AutoFlush=true;
                 writer.WriteLine("TimeET,Event,Detail,Net,BestClose,RemainingAtFlat");
-                armed=Gate() && Flat();
-                Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+Funded+" seconds="+WaitSeconds);
-                Print(Name+" | "+(armed?"Playback101":"Observe only")+" | "+path);
+                string problem=GateProblem();
+                if(problem==null && !Flat())problem="MNQ position or working orders at startup";
+                armed=problem==null;
+                Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+Funded+" seconds="+WaitSeconds+
+                    (armed?"":" reason="+problem));
+                Print(Name+" V6E.2 | "+(armed?"Playback101":"Observe only - "+problem)+" | "+path);
             }else if(State==State.Terminated){
                 armed=false;
                 if(writer!=null){
@@ -206,7 +220,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             halted=true;pending=null;
             try {Log(time,"Halt",why);} catch(Exception) {}
             Print(Name+" halted | "+why);
-            if(armed && Gate())CloseStrategy("EL6Fault");
+            if(armed && GateProblem()==null)CloseStrategy("EL6Fault");
             armed=false;
         }
         bool Chosen(string key){return Models.Contains("|"+key+"|");}
@@ -217,20 +231,24 @@ namespace NinjaTrader.NinjaScript.Strategies
         int activeMinute=-1, bucketHigh,bucketLow,bucketLast;
         long bucketQty,bucketPV;
         DateTime gateAt;
-        SignalEngine.Idea Capture(int minute,double last,long size){
+        int lateNQ,lateMNQ,minutesCaptured;
+        SignalEngine.Idea Capture(int minute,double last,long size,bool late){
             int price=checked((int)Math.Round(last*4));
             if(price<=0 || size<=0)throw new InvalidDataException("Invalid NQ print");
             if(minute==activeMinute){
-                if(bucketQty==0){bucketHigh=bucketLow=price;}
-                else {if(price>bucketHigh)bucketHigh=price;if(price<bucketLow)bucketLow=price;}
-                bucketLast=price;
+                if(price>bucketHigh)bucketHigh=price;
+                if(price<bucketLow)bucketLow=price;
+                // Preserve the newest close while incorporating all volume and extremes.
+                if(!late)bucketLast=price;
                 checked{bucketQty+=size;bucketPV+=price*size;}
                 return null;
             }
             // First print advances the engine clock. All subsequent prints of the
             // same minute are folded together before the next confirmation.
             if(bucketQty>0)engine.Push(activeMinute,bucketHigh,bucketLow,bucketLast,bucketQty,bucketPV);
-            bucketQty=bucketPV=0;activeMinute=minute;
+            bucketQty=bucketPV=0;activeMinute=minute;minutesCaptured++;
+            // Include the first price in the range even if every following print is late.
+            bucketLast=bucketHigh=bucketLow=price;
             return engine.Push(minute,price,price,price,size,checked(price*size));
         }
 
@@ -238,50 +256,68 @@ namespace NinjaTrader.NinjaScript.Strategies
             if(update.MarketDataType!=MarketDataType.Last || State!=State.Realtime ||
                 halted || writer==null || update.Instrument==null)return;
             int series;
-            if(object.ReferenceEquals(update.Instrument,Instrument))series=0;
+            if(object.ReferenceEquals(update.Instrument,BarsArray[0].Instrument))series=0;
             else if(object.ReferenceEquals(update.Instrument,BarsArray[1].Instrument))series=1;
             else if(update.Instrument.FullName=="MNQ "+Expiry)series=0;
             else if(update.Instrument.FullName=="NQ "+Expiry)series=1;
             else return;
             DateTime t=update.Time;
+            int minute=t.Hour*60+t.Minute-420;
+            bool exposed=open>0 || requested>0 || closing;
+            // Ignore idle ETH ticks before touching either clock. Only MNQ can
+            // settle an existing session. After-hours startup must not create one.
+            bool settle=minute>=540 && series==0 && day==t.Date && !closedDay && activeMinute>=0;
+            if(!exposed && (minute<0 || minute>=540) && !settle)return;
             try{
-                if(armed && t>=gateAt){
-                    if(!Gate()){Fault(t,"Playback permission or connection lost");return;}
+                if(armed && exposed && t>=gateAt){
+                    string problem=GateProblem();
+                    if(problem!=null){Fault(t,"Exposure check - "+problem);return;}
                     gateAt=t.AddSeconds(1);
                 }
-                if(series==0 && t<lastMNQ || series==1 && t<lastNQ){Fault(t,"Clock reversed");return;}
-                if(series==0)lastMNQ=t;else lastNQ=t;
-                if(day>t.Date){Fault(t,"Out of sequence dates");return;}
+                if(day>t.Date){Fault(t,"Earlier date after "+day.ToString("yyyy-MM-dd",inv));return;}
+                DateTime previous=series==0?lastMNQ:lastNQ;
+                bool late=t<previous;
+                if(late){
+                    // Never revise a completed minute or let small delays accumulate.
+                    TimeSpan delta=previous-t;
+                    if(delta>=TimeSpan.FromSeconds(1) || t.Minute!=previous.Minute){
+                        Fault(t,"Clock reversed "+update.Instrument.FullName+" previous="+
+                            previous.ToString("yyyy-MM-dd HH:mm:ss.fffffff",inv)+" deltaMs="+delta.TotalMilliseconds.ToString("0.####",inv));
+                        return;
+                    }
+                    int count=series==0?++lateMNQ:++lateNQ;
+                    if(count==1)Log(t,"Late",update.Instrument.FullName+" previous="+previous.ToString("HH:mm:ss.fffffff",inv));
+                }else if(series==0)lastMNQ=t;else lastNQ=t;
                 if(day!=t.Date){
-                    if(open>0 || requested>0 || (day!=DateTime.MinValue && !closedDay && net!=starting)){
+                    if(exposed || (day!=DateTime.MinValue && !closedDay && net!=starting)){
                         Fault(t,"Previous session incomplete");return;
                     }
-                    activeMinute=-1;bucketQty=bucketPV=0;
+                    activeMinute=-1;bucketQty=bucketPV=0;lateNQ=lateMNQ=minutesCaptured=0;
+                    Log(t,"Session","07:00-16:00 ET");
                     day=t.Date;engine=new SignalEngine();starting=net;parked=false;closedDay=false;pending=null;
                 }
-                int minute=t.Hour*60+t.Minute-420;
                 if(series==0 && minute<540 && pending==null && open==0 && requested==0)return;
                 if(minute<0)return;
                 if(minute>=540){
+                    if(series!=0)return;
                     if(bucketQty>0){
                         engine.Push(activeMinute,bucketHigh,bucketLow,bucketLast,bucketQty,bucketPV);
                         bucketQty=bucketPV=0;
                     }
                     pending=null;
-                    if(series==0){
-                        if(requested>0){Fault(t,"Entry pending at close");return;}
-                        if(open>0 && !closing){
-                            if(!armed || !Gate()){Fault(t,"No playback exit permission");return;}
-                            closing=true;exitAt=t;
-                            if(direction==1)ExitLong(0,open,"EL6Time",tag);
-                            else ExitShort(0,open,"EL6Time",tag);
-                        }
-                        if(open>0 && closing && (t-exitAt).TotalSeconds>10){Fault(t,"Exit timeout");return;}
-                        if(!closedDay && open==0){
-                            engine.Push(540,0,0,0,0,0);
-                            bestClose=Math.Max(bestClose,net);closedDay=true;
-                            Log(t,"Close","Gap="+engine.Gap+" Minutes="+Math.Min(engine.Minutes,540));
-                        }
+                    if(requested>0){Fault(t,"Entry pending at close");return;}
+                    if(open>0 && !closing){
+                        string problem=GateProblem();
+                        if(!armed || problem!=null){Fault(t,"Time exit - "+(problem ?? "Disarmed"));return;}
+                        closing=true;exitAt=t;
+                        if(direction==1)ExitLong(0,open,"EL6Time",tag);
+                        else ExitShort(0,open,"EL6Time",tag);
+                    }
+                    if(open>0 && closing && (t-exitAt).TotalSeconds>10){Fault(t,"Exit timeout");return;}
+                    if(!closedDay && open==0){
+                        engine.Push(540,0,0,0,0,0);
+                        bestClose=Math.Max(bestClose,net);closedDay=true;
+                        Log(t,"Close","Gap="+engine.Gap+" Minutes="+minutesCaptured+" LateNQ="+lateNQ+" LateMNQ="+lateMNQ);
                     }
                     return;
                 }
@@ -289,7 +325,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(series==1){
                     if(engine.Gap)return;
                     bool wasGap=engine.Gap;
-                    SignalEngine.Idea idea=Capture(minute,update.Price,update.Volume);
+                    SignalEngine.Idea idea=Capture(minute,update.Price,update.Volume,late);
                     if(engine.Gap && !wasGap){Log(t,"Gap","Missing NQ minute or partial start. No further entries today.");parked=true;pending=null;}
                     if(idea==null)return;
                     DateTime confirmed=day.AddMinutes(420+idea.Minute);
@@ -308,7 +344,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if(Room()+mark<=0)Fault(t,"Virtual loss floor touched");
                     return;
                 }
-                if(pending==null || t<due)return;
+                if(late || pending==null || t<due)return;
                 var next=pending;pending=null;
                 if(parked || (t-due).TotalSeconds>2 || Math.Abs((t-lastNQ).TotalSeconds)>5){
                     Log(t,"Skip","Stale feeds or parked "+next.Key);return;
@@ -326,7 +362,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Log(t,"Intent",next.Key+" qty="+qty+" riskTicks="+risk+" targetTicks="+target+" side="+q);
                 if(qty==0){parked=true;return;}
                 if(!armed){Log(t,"Skip","Observe only");return;}
-                if(!Gate() || !Flat()){Fault(t,"Account is not clear");return;}
+                string entryProblem=GateProblem();
+                if(entryProblem!=null){Fault(t,"Entry blocked - "+entryProblem);return;}
+                if(!Flat()){Fault(t,"MNQ position or working orders at entry");return;}
                 tag="EL6"+next.Key+t.ToString("yyyyMMddHHmmss",inv);
                 sentAt=t;direction=q;requested=qty;received=0;average=0;stopSeen=targetSeen=false;
                 SetStopLoss(tag,CalculationMode.Ticks,risk,false);
