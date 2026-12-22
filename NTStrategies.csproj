@@ -233,6 +233,7 @@
         <Compile Include="src\Strategies\NinjexPremarketRange\Research\Properties.cs" />
         <Compile Include="src\Strategies\NinjexPremarketRange\Research\RetestObserveation.cs" />
         <Compile Include="src\Strategies\NinjexPremarketRange\Research\TrackData.cs" />
+        <Compile Include="src\Strategies\NinjexSwingVwapPortfolio\SwingVwap1226EvalHalf1.cs" />
         <Compile Include="src\Strategies\OrbMomentum\OrbMomentum.Core.cs" />
         <Compile Include="src\Strategies\OrbMomentum\OrbMomentum.Diag.cs" />
         <Compile Include="src\Strategies\OrbMomentum\OrbMomentum.Drawing.cs" />
