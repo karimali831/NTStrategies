@@ -34,8 +34,18 @@ namespace NinjaTrader.Cbi
         public class Config { public string Name = "Playback"; }
         public Config Options = new Config();
     }
+    public enum Currency { UsDollar, Euro }
+    public enum AccountItem { CashValue, NetLiquidation }
+    public class ConnectionStatusEventArgs {
+        public Connection Connection;
+        public ConnectionStatus Status, PriceStatus;
+    }
     public class Account
     {
+        public Currency Denomination=Currency.UsDollar;
+        public List<Position> Positions=new List<Position>();
+        public double cash=50000,equity=50000;
+        public double Get(AccountItem item,Currency c){return item==AccountItem.CashValue?cash:equity;}
         public string Name = "Playback101";
         public Connection Connection = NinjaTrader.Cbi.Connection.PlaybackConnection;
         public List<Order> Orders = new List<Order>();
@@ -119,6 +129,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             OnExecutionUpdate(new Execution{Order=new Order{Name=tag,FromEntrySignal=from}},"exit",24995,n,MarketPosition.Flat,from+"Exit",Times[0][0]);
             Position.Quantity=0;Position.MarketPosition=MarketPosition.Flat;entry=null;
         }
+        protected virtual void OnAccountItemUpdate(Account a,AccountItem item,double value) {}
+        protected virtual void OnConnectionStatusUpdate(ConnectionStatusEventArgs change) {}
         protected virtual void OnStateChange() {}
         protected virtual void OnBarUpdate() {}
         protected virtual void OnMarketData(MarketDataEventArgs update) {}
@@ -215,6 +227,126 @@ namespace NinjaTrader.NinjaScript.Strategies
             string log=Trigger(a,change);
             Check(a.orders==0 && a.stop==0 && a.target==0 && !log.Contains(",Intent,") && log.Contains(reason) &&
                 !a.Output.Exists(s=>s.Contains("CloseStrategy")),reason+" expected, got "+log);
+        }
+        sealed class Observed : NinjexSwingVwapPortfolio {
+            public DateTime now=start;
+            internal override DateTime EasternNow(){return now;}
+            public void Mark(double value){
+                Account.equity=value;
+                OnAccountItemUpdate(Account,AccountItem.NetLiquidation,value);
+            }
+            public void Settle(double value){
+                Account.cash=value;
+                OnAccountItemUpdate(Account,AccountItem.CashValue,value);
+                Mark(value);
+            }
+            public void Disconnect(){
+                OnConnectionStatusUpdate(new ConnectionStatusEventArgs{Connection=Account.Connection,Status=ConnectionStatus.Disconnected});
+            }
+        }
+        static Observed Monitor(string id,Action<Observed> set=null){
+            Connection.PlaybackConnection=null;
+            var a=new Observed();
+            a.CurrentBars=new int[]{99,99};a.Change(State.SetDefaults);
+            a.Account.Name=a.ExpectedAccount=id;
+            a.Account.Connection=new Connection();a.Account.Connection.Options.Name="Test";
+            a.Mode=ExecutionRoute.AccountMonitor;
+            a.Profile=AccountPlan.LucidFlex50KDaily1200;
+            a.ConfirmedOpening=50000;a.ConfirmedFloor=48000;a.ConfirmedDate=20261214;
+            a.InitializeHistory=true;
+            if(set!=null)set(a);
+            a.Change(State.Configure);a.Change(State.DataLoaded);a.Change(State.Realtime);
+            return a;
+        }
+        static void VerifyMonitor(Observed a,string expected,Action<Observed> change=null){
+            a.now=start.AddMinutes(160).AddSeconds(10);
+            string log=Trigger(a,x=>{if(change!=null)change(a);});
+            Check(log.Contains(expected) && !log.Contains(",Intent,") && a.orders==0 && a.stop==0 && a.target==0 &&
+                !a.Output.Exists(s=>s.Contains("CloseStrategy")),"Monitor expected "+expected+" got "+log);
+            if(expected!="AccountPreview")Check(!log.Contains(",AccountPreview,"),log);
+        }
+        static void InvalidMonitor(Action<Observed> set,string reason){
+            VerifyMonitor(Monitor("Invalid",set),reason);
+        }
+        static void MonitorChecks(){
+            Check(AccountLedger.TradingDate(start.Date.AddHours(17).AddMinutes(59))==start.Date &&
+                AccountLedger.TradingDate(start.Date.AddHours(18))==start.Date.AddDays(1),"18 ET date");
+            InvalidMonitor(a=>a.ExpectedAccount="different","Expected account mismatch");
+            InvalidMonitor(a=>a.EnablePlaybackOrders=true,"both permissions off");
+            InvalidMonitor(a=>a.EnableSimOrders=true,"both permissions off");
+            InvalidMonitor(a=>a.AnnualReplayId="run","no study");
+            InvalidMonitor(a=>a.Account.Denomination=Currency.Euro,"Requires USD");
+            InvalidMonitor(a=>a.Account.equity=double.NaN,"invalid USD");
+            InvalidMonitor(a=>a.Account.cash=0,"invalid USD");
+            InvalidMonitor(a=>a.Account.equity=50001,"disagree");
+            InvalidMonitor(a=>a.ConfirmedFloor=47999,"Check confirmed");
+            InvalidMonitor(a=>a.ConfirmedDate=20261213,"Confirm current");
+            InvalidMonitor(a=>a.InitializeHistory=false,"Missing state");
+            InvalidMonitor(a=>a.Account.Positions.Add(new Position{MarketPosition=MarketPosition.Long,Quantity=1}),"exposure");
+            InvalidMonitor(a=>a.Account.Orders.Add(new Order{OrderState=OrderState.Working,Instrument=new Instrument{FullName="ES"}}),"working orders");
+            InvalidMonitor(a=>Connection.PlaybackConnection=new Connection(),"Disconnect Playback");
+            VerifyMonitor(Monitor("Safe"),"AccountPreview");
+            VerifyMonitor(Monitor("Funded",a=>a.Phase=AccountPhase.Funded),"AccountPreview");
+            VerifyMonitor(Monitor("Stale"),"Stale market time",a=>a.now=a.now.AddSeconds(6));
+            VerifyMonitor(Monitor("Floor",a=>a.ConfirmedFloor=49960),"Projected stop reaches confirmed loss floor");
+            VerifyMonitor(Monitor("Late"),"Daily limit touched",a=>{a.Mark(48800);a.Mark(50000);});
+            VerifyMonitor(Monitor("Safe"),"Account exposure",a=>a.Account.Orders.Add(new Order{OrderState=OrderState.Working}));
+            VerifyMonitor(Monitor("Safe"),"interrupted",a=>a.Disconnect());
+            VerifyMonitor(Monitor("Safe"),"Expected account mismatch",a=>a.Account=new Account());
+            VerifyMonitor(Monitor("Safe"),"profile and phase",a=>a.Phase=AccountPhase.Funded);
+            VerifyMonitor(Monitor("Safe"),"both permissions off",a=>a.EnableSimOrders=true);
+            VerifyMonitor(Monitor("Safe"),"Confirm current",a=>a.now=start.AddHours(11));
+            VerifyMonitor(Monitor("Safe",a=>a.Account.Connection.Options.Name="Other"),"mismatch");
+            VerifyMonitor(Monitor("Safe",a=>a.Phase=AccountPhase.Funded),"mismatch");
+            VerifyMonitor(Monitor("Safe",a=>a.ConfirmedFloor=48100),"changed offline");
+            VerifyMonitor(Monitor("Safe",a=>a.Account.equity=a.Account.cash=49999),"changed offline");
+            var b=Monitor("Daily");
+            b.Mark(48800);b.Mark(50000);
+            VerifyMonitor(b,"Daily limit touched");
+            VerifyMonitor(Monitor("Daily",a=>a.InitializeHistory=false),"Daily limit touched");
+            VerifyMonitor(Monitor("Daily",a=>a.Profile=AccountPlan.LucidFlex50KNoDailyLimit),"mismatch");
+            b=Monitor("NoDaily",a=>a.Profile=AccountPlan.LucidFlex50KNoDailyLimit);
+            b.Mark(48800);b.Mark(50000);VerifyMonitor(b,"AccountPreview");
+            b=Monitor("Sim101");b.Settle(48950);
+            VerifyMonitor(b,"AccountPreview");
+            b=Monitor("Sim101",a=>{a.InitializeHistory=false;a.Account.cash=a.Account.equity=48950;});
+            b.now=start.AddMinutes(160).AddSeconds(10);
+            string log=Trigger(b);
+            Check(log.Contains("AccountPreview,H qty=1") && log.Contains("room=950.00 today=-1050.00") &&
+                log.Contains("dailyRoom=150.00") && b.orders==0,log);
+            b=Monitor("Locked");b.Mark(48000);b.Mark(50000);VerifyMonitor(b,"Loss floor touched");
+            VerifyMonitor(Monitor("Locked"),"Loss floor touched");
+            Console.WriteLine("PASS: read-only account route, equity events, restart sizing, disconnect, exposure, daily and floor locks");
+        }
+        static void LedgerChecks(string root){
+            var policy=new SessionPolicy(AccountPlan.LucidFlex50KDaily1200,AccountPhase.Evaluation);
+            string folder=Path.Combine(root,"separate");
+            Func<int,double,double,AccountLedger> ledger=(offset,opening,floor)=>new AccountLedger(folder,"Test/../account","Provider",policy,
+                start.Date.AddDays(offset),opening,floor,opening,opening,true);
+            Action<int,double,double> blocked=(offset,opening,floor)=>{
+                try{using(var x=ledger(offset,opening,floor)){}}
+                catch(IOException){return;}
+                catch(InvalidDataException){return;}
+                throw new Exception("Unexpected state accepted");
+            };
+            using(var x=ledger(0,50000,48000)){
+                blocked(0,50000,48000);
+                x.Sample(50000,53000);x.Sample(50000,48800);x.Sample(50900,50900);
+                Check(x.Floor==48000 && x.LockReason!=null,"Intraday high or daily lock");
+            }
+            blocked(1,50900,48000);
+            using(var x=ledger(1,50900,48900)){
+                Check(x.Today==0 && x.Room==2000 && x.LockReason==null,"New confirmed day");
+            }
+            blocked(2,50000,48000);
+            using(var x=ledger(2,53000,50100)){Check(x.Room==2900,"Capped floor");}
+            blocked(3,52000,50000);
+            blocked(1,53000,50100);
+            string file=Directory.GetFiles(folder,"*.state",SearchOption.AllDirectories)[0];
+            File.WriteAllText(file+".pending","interrupted");blocked(2,53000,50100);File.Delete(file+".pending");
+            File.AppendAllText(file,"broken");blocked(2,53000,50100);
+            File.Delete(file);blocked(2,53000,50100);
+            Console.WriteLine("PASS: exclusive ledger, confirmed rollover, floor ratchet and cap, interrupted, missing and damaged state");
         }
         static void DeploymentChecks(){
             var plan=new SessionPolicy(AccountPlan.LucidFlex50KDaily1200,AccountPhase.Evaluation);
@@ -406,6 +538,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         public static void Run(string path){
             NinjaTrader.Core.Globals.UserDataDir=path;
             DeploymentChecks();
+            MonitorChecks();
+            LedgerChecks(path);
             AnnualChecks();
             PartialDecemberChecks();
             var a=Start();
