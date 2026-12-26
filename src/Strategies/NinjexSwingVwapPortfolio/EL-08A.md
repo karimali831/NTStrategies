@@ -1,4 +1,4 @@
-# EdgeLab EL-08A.1 · Swing VWAP V6 account setup
+# EdgeLab EL-08A.2 · Swing VWAP V6 account setup
 
 This build supports simulated orders only. The order router accepts Playback101 and Sim101. PropPreflight is a read-only check of the selected account when the strategy starts. A successful check does not grant permission to trade.
 
@@ -37,16 +37,22 @@ The single .cs file includes five strategy choices. Each registers just one fixe
 
 | Strategy | MNQ primary and NQ secondary | First and last full session ET | Sessions |
 | --- | --- | --- | ---: |
-| NinjexSwingVwapPortfolio0326 | 03-26 | 2025-12-30 – 2026-03-13 | 51 |
+| NinjexSwingVwapPortfolio0326 | 03-26 | 2025-12-31 – 2026-03-13 | 50 |
 | NinjexSwingVwapPortfolio0626 | 06-26 | 2026-03-16 – 2026-06-12 | 63 |
 | NinjexSwingVwapPortfolio0926 | 09-26 | 2026-06-15 – 2026-09-11 | 62 |
 | NinjexSwingVwapPortfolio1226 | 12-26 | 2026-09-14 – 2026-12-11 | 63 |
 | NinjexSwingVwapPortfolio | 03-27 | 2026-12-14 – 2026-12-23 | 5 reference + 3 forward |
 
-The annual calendar uses 244 matched reference dates through 18 December and three additional weekdays, 21–23 December, for forward checks when complete. The reference date list excludes weekends and ten unmatched dates. It does not prove that both feeds contain complete ticks. The historical strategy variants can submit only to Playback101.
+**First paired session** sets the start of a named study. Use the same selection and ID through all five contracts.
+
+- **Dec31_2025** is the default when MNQ data begins at 18:00 ET on 30 December. Start playback before 07:00 ET on 31 December. The reference has no trades that day. Verify the flat checkpoint and the next date of 2 January. The first reference signal is an H short at 10:10 ET on 2 January, with the entry due ten seconds later.
+- **Jan02_2026** starts with the first expected trade day if the 31 December feeds are incomplete. Start before 07:00 ET. This omits one additional reference date.
+- **Dec30_2025** retains the original EL-08A.1 schedule and checkpoint format for studies with full data that day.
+
+The default calendar uses 243 matched reference dates through 18 December and three additional weekdays, 21–23 December, for forward checks when complete. The reference date list excludes weekends and ten unmatched dates. It does not prove that both feeds contain complete ticks. The historical strategy variants can submit only to Playback101.
 
 1. Load Historical tick data for both contracts, including warm-up bars. Select Historical on the Playback connection. Pause before 07:00 Eastern on the first date, for example 06:45. Check each series has data through the close and just after 16:00. Tick data with real bid and ask stamps is preferred.
-2. Select the row's MNQ chart and strategy. Use Playback101 for both mode and account. Allow Playback101 orders only. Set LucidFlex50KDaily1200, Evaluation, Continue after qualification on and Annual replay ID to a new value such as MNQYear01. Use the same ID and profile throughout. IDs use 1–32 letters, digits, underscores or hyphens. Keep Expected account blank.
+2. Select the row's MNQ chart and strategy. Use Playback101 for both mode and account. Allow Playback101 orders only. Set LucidFlex50KDaily1200, Evaluation, Continue after qualification on and Annual replay ID to a new value such as MNQYear01. Keep the same ID, profile and first paired session throughout. IDs use 1–32 letters, digits, underscores or hyphens. Keep Expected account blank.
 3. In NinjaScript Output verify the next expected date and the simulated order message. Check the first day before accelerating. Look for Candidate, Intent, actual Fill rows, protective stop and target acknowledgement, Checkpoint and Close. Review Skip reasons. A day can legitimately have no trades. An observed qualification is recorded once. Sizing continues under evaluation rules, with both risk checks still active.
 4. At each segment end, wait for the next-contract message and confirm flat. Save the Trades grid and the original V6E2 CSV before resetting playback. Disable the strategy. Change to the next pair and repeat. The native account history and the strategy's virtual balance are separate.
 5. In EdgeLab, select the consecutive V6E2 logs together in NinjaTrader comparison. Use the Trades grid with its corresponding single log for a separate fill cross-check. Keep forward dates distinct. Expect differences when the virtual risk check skips an entry or MNQ and NQ quotes diverge.
