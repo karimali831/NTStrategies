@@ -1,4 +1,4 @@
-// EdgeLab EL-08A. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// EdgeLab EL-08A.1. Frozen V6E.2 signals. MNQ 5-minute Last chart.
 // Only Playback101 and Sim101 can send simulated orders. Prop preflight never submits.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
@@ -117,7 +117,7 @@ namespace Ninjex.EdgeLab.Deployment
     public enum AccountPlan { V6Research, LucidFlex50KDaily1200, LucidFlex50KNoDailyLimit }
     public enum AccountPhase { Evaluation, Funded }
 
-    // Virtual budgets for a single uninterrupted run. Never authorizes a broker account.
+    // Virtual budgets for an isolated run or linked Playback101 study. Never authorizes a broker account.
     public sealed class SessionPolicy
     {
         public readonly AccountPlan Plan;
@@ -146,12 +146,110 @@ namespace Ninjex.EdgeLab.Deployment
             return Plan!=AccountPlan.V6Research && !Funded && net>=3000 && bestDay<=.40*net;
         }
     }
+
+    // A linked study advances only on a verified, flat, complete trading day.
+    // These dates describe the recorded V6 sample, not a general holiday calendar.
+    public sealed class AnnualPlayback : IDisposable
+    {
+        public static readonly DateTime First=new DateTime(2025,12,30);
+        public static readonly DateTime Last=new DateTime(2026,12,23);
+        public DateTime Next { get; private set; }
+        public double Net { get; private set; }
+        public double HighClose { get; private set; }
+        public double HighDay { get; private set; }
+        public bool Passed { get; private set; }
+        readonly string folder;
+        readonly string profile;
+        readonly FileStream lease;
+        static readonly CultureInfo inv=CultureInfo.InvariantCulture;
+
+        public static string Contract(DateTime day){
+            if(day<First || day>Last || day.DayOfWeek==DayOfWeek.Saturday || day.DayOfWeek==DayOfWeek.Sunday)return null;
+            int stamp=day.Year*10000+day.Month*100+day.Day;
+            switch(stamp){
+                case 20260101: case 20260119: case 20260216: case 20260403: case 20260525:
+                case 20260619: case 20260703: case 20260907: case 20261126: case 20261127:return null;
+            }
+            if(stamp<20260316)return "03-26";
+            if(stamp<20260615)return "06-26";
+            if(stamp<20260914)return "09-26";
+            return stamp<20261214?"12-26":"03-27";
+        }
+        static DateTime Following(DateTime date){
+            do{date=date.AddDays(1);}while(date<=Last && Contract(date)==null);
+            return date;
+        }
+        string FileFor(DateTime date){return Path.Combine(folder,date.ToString("yyyyMMdd",inv)+".state");}
+        static bool Amount(double value){return !double.IsInfinity(value) && !double.IsNaN(value);}
+        static void Validate(double net,double peak,double best){
+            if(!Amount(net) || !Amount(peak) || !Amount(best) || peak<Math.Max(0,net) || best<0 ||
+                net<=global::Ninjex.EdgeLab.V6.Rules.Floor(peak))throw new InvalidDataException("Invalid playback equity");
+        }
+        public AnnualPlayback(string root,string id,AccountPlan plan,string expiry){
+            if(string.IsNullOrEmpty(id) || id.Length>32)throw new ArgumentException("Use a 1-32 character annual ID");
+            foreach(char c in id)if(!((c>='A' && c<='Z') || (c>='a' && c<='z') ||
+                (c>='0' && c<='9') || c=='-' || c=='_'))throw new ArgumentException("Annual ID uses letters, digits, _ or - only");
+            profile="EL08A1|"+plan+"|Evaluation|";
+            folder=Path.Combine(root,"Annual","run-"+id);
+            Directory.CreateDirectory(folder);
+            lease=new FileStream(Path.Combine(folder,"run.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            try{
+                Next=First;
+                var files=Directory.GetFiles(folder,"*.state");
+                Array.Sort(files,StringComparer.Ordinal);
+                foreach(string file in files){
+                    if(Next>Last || !string.Equals(file,FileFor(Next),StringComparison.Ordinal))
+                        throw new InvalidDataException("Missing or unexpected playback checkpoint");
+                    string line=File.ReadAllText(file);
+                    string head=profile+Next.ToString("yyyyMMdd",inv)+"|";
+                    if(!line.StartsWith(head,StringComparison.Ordinal))throw new InvalidDataException("Playback profile or date mismatch");
+                    string[] values=line.Substring(head.Length).Split('|');
+                    if(values.Length!=4)throw new InvalidDataException("Invalid playback checkpoint");
+                    double net=double.Parse(values[0],NumberStyles.Float,inv);
+                    double peak=double.Parse(values[1],NumberStyles.Float,inv);
+                    double best=double.Parse(values[2],NumberStyles.Float,inv);
+                    bool passed=bool.Parse(values[3]);
+                    Validate(net,peak,best);
+                    if(peak!=Math.Max(HighClose,net) || best!=Math.Max(HighDay,net-Net) ||
+                       passed!=(Passed || (net>=3000 && best<=.40*net)))
+                        throw new InvalidDataException("Inconsistent playback checkpoint");
+                    Net=net;HighClose=peak;HighDay=best;Passed=passed;
+                    Next=Following(Next);
+                }
+                if(Next>Last)throw new InvalidOperationException("Annual playback already completed");
+                if(Contract(Next)!=expiry)throw new InvalidOperationException("Next session "+Next.ToString("yyyy-MM-dd",inv)+" needs MNQ "+Contract(Next));
+            }catch{lease.Dispose();throw;}
+        }
+        public void Record(DateTime date,double net,double peak,double best,bool passed){
+            if(date!=Next || date>Last)throw new InvalidOperationException("Unexpected playback date");
+            Validate(net,peak,best);
+            string path=FileFor(date);
+            string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            File.WriteAllText(temp,profile+date.ToString("yyyyMMdd",inv)+"|"+
+                net.ToString("R",inv)+"|"+peak.ToString("R",inv)+"|"+best.ToString("R",inv)+"|"+passed);
+            File.Move(temp,path); // never overwrite a completed session
+            Net=net;HighClose=peak;HighDay=best;Passed=passed;
+            Next=Following(date);
+        }
+        public void Dispose(){lease.Dispose();}
+    }
 }
 namespace NinjaTrader.NinjaScript.Strategies
 {
     public class NinjexSwingVwapPortfolio : Strategy
     {
-        const string Expiry="03-27";
+        // Each concrete strategy declares one hard-coded NQ series in Configure.
+        // A chart's Instrument is not reliable until DataLoaded.
+        protected virtual string Expiry { get { return "03-27"; } }
+        protected virtual void AddSignalSeries(){AddDataSeries("NQ 03-27",BarsPeriodType.Minute,5);}
+        bool HistoricalPair { get { return Expiry!="03-27"; } }
+        bool keepTrading;
+        string studyId;
+        global::Ninjex.EdgeLab.Deployment.AnnualPlayback annual;
+        int mnqMinute=-1;
+        DateTime checkedDate;
+        bool eligibleDate;
+
         const string Models="|H|COpen|D|E|CMid|";
         const int Policy=3;
         global::Ninjex.EdgeLab.Deployment.SessionPolicy policy;
@@ -196,12 +294,26 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name="Allow Sim101 orders", GroupName="EdgeLab deployment", Order=6)]
         public bool EnableSimOrders {get;set;}
 
+        [NinjaScriptProperty]
+        [Display(Name="Continue after qualification", GroupName="Playback101 study", Order=1)]
+        public bool ContinueEvaluation {get;set;}
+
+        [NinjaScriptProperty]
+        [Display(Name="Annual replay ID (blank = independent)", GroupName="Playback101 study", Order=2)]
+        public string AnnualReplayId {get;set;}
+
         // The native strategy Account selector is the sole routing authority.
         // A string is never resolved into an account or used to redirect an order.
         string GateProblem(){
             if(State!=State.Realtime)return "Strategy is not realtime";
             if(policy==null || !policy.Valid)return "Invalid account profile or phase";
             if(route!=Mode || policy.Plan!=Profile || policy.Phase!=Phase)return "Deployment settings changed";
+            if(keepTrading!=ContinueEvaluation || studyId!=(AnnualReplayId??string.Empty))return "Playback settings changed";
+            if((HistoricalPair || keepTrading || studyId.Length>0) && route!=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.Playback101)
+                return "Historical pairs and study settings require Playback101";
+            if(studyId.Length>0 && !keepTrading)return "Annual replay requires Continue after qualification";
+            if(keepTrading && (policy.Funded || Profile==global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research))
+                return "Continue after qualification requires a LucidFlex evaluation";
             if(route==global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly)return "Observe only";
             if(Account==null || !object.ReferenceEquals(Account,boundAccount))return "Account missing or changed";
             var connection=Account.Connection;
@@ -236,6 +348,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             return PlatformProblem();
         }
         string Preflight(){
+            if(HistoricalPair || keepTrading || studyId.Length>0)return "Playback settings cannot be used for preflight";
             if(EnablePlaybackOrders || EnableSimOrders)return "Switch both order permissions off";
             if(!policy.Valid || Profile==global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research)return "Choose a prop profile";
             if(Account==null || string.IsNullOrWhiteSpace(ExpectedAccount) ||
@@ -251,7 +364,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             if(StartBehavior!=StartBehavior.WaitUntilFlat)return "Requires WaitUntilFlat";
             if(SetOrderQuantity!=SetOrderQuantity.Strategy)return "Requires strategy order quantity";
             if(RealtimeErrorHandling!=RealtimeErrorHandling.StopCancelClose)return "Requires StopCancelClose";
-            if(BarsArray[0].Instrument.FullName!="MNQ "+Expiry)return "Primary must be MNQ "+Expiry;
+            if(BarsArray[0].Instrument.FullName!="MNQ "+Expiry || BarsArray[1].Instrument.FullName!="NQ "+Expiry)
+                return "Expected matching MNQ and NQ "+Expiry;
             return null;
         }
         bool Flat(){
@@ -264,8 +378,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         protected override void OnStateChange(){
             if(State==State.SetDefaults){
-                Name="NinjexSwingVwapPortfolio";
-                Description="EL-08A | V6 Control | "+Expiry+" | 5 min | Simulation only. Prop preflight never trades.";
+                Name="NinjexSwingVwapPortfolio"+(HistoricalPair?Expiry.Replace("-",""):"");
+                AnnualReplayId=string.Empty;
+                ContinueEvaluation=false;
+                Description="EL-08A.1 | V6 Control | "+Expiry+" | 5 min | Simulation only. Prop preflight never trades.";
                 Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research;
                 Phase=global::Ninjex.EdgeLab.Deployment.AccountPhase.Evaluation;
@@ -284,7 +400,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 // Reject account synchronization before the platform can act on a template.
                 if(StartBehavior!=StartBehavior.WaitUntilFlat)
                     throw new InvalidOperationException("EdgeLab requires WaitUntilFlat for every mode.");
-                AddDataSeries("NQ 03-27",BarsPeriodType.Minute,5);
+                AddSignalSeries();
             }else if(State==State.DataLoaded){
                 string zone=NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo.Id;
                 if(zone!="Eastern Standard Time" && zone!="America/New_York" && zone!="US/Eastern")
@@ -303,6 +419,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 writer=new StreamWriter(path,false);writer.AutoFlush=true;
                 writer.WriteLine("TimeET,Event,Detail,Net,BestClose,RemainingAtFlat");
                 route=Mode;
+                keepTrading=ContinueEvaluation;
+                studyId=AnnualReplayId??string.Empty;
                 policy=new global::Ninjex.EdgeLab.Deployment.SessionPolicy(Profile,Phase);
                 boundAccount=Account;
                 boundConnection=Account==null?null:Account.Connection;
@@ -312,13 +430,23 @@ namespace NinjaTrader.NinjaScript.Strategies
                     problem="Prop preflight "+(issue==null?"account checks passed":("blocked: "+issue))+" | NO ORDERS";
                 }
                 if(problem==null && !Flat())problem="MNQ position or working orders at startup";
+                if(problem==null && studyId.Length>0){
+                    try{
+                        annual=new global::Ninjex.EdgeLab.Deployment.AnnualPlayback(dir,studyId,policy.Plan,Expiry);
+                        net=annual.Net;bestClose=annual.HighClose;bestDay=annual.HighDay;qualified=annual.Passed;
+                        Print(Name+" | Annual "+studyId+" | next "+annual.Next.ToString("yyyy-MM-dd",inv)+
+                            " | net "+net+" | remaining "+Room());
+                    }catch(Exception ex){problem="Annual playback blocked - "+ex.Message;}
+                }
                 armed=problem==null;
                 Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+policy.Funded+" seconds="+WaitSeconds+
-                    " EL-08A mode="+route+" profile="+policy.Plan+" virtual account only"+
+                    " EL-08A.1 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
+                    (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified)+
                     (armed?"":" reason="+problem));
-                Print(Name+" EL-08A | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+                Print(Name+" EL-08A.1 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
             }else if(State==State.Terminated){
                 armed=false;
+                if(annual!=null){annual.Dispose();annual=null;}
                 if(writer!=null){
                     Log(lastMNQ,"Terminated","Open="+open+" pending="+requested+" dayClosed="+closedDay);
                     writer.Dispose();writer=null;
@@ -382,6 +510,15 @@ namespace NinjaTrader.NinjaScript.Strategies
             // settle an existing session. After-hours startup must not create one.
             bool settle=minute>=540 && series==0 && day==t.Date && !closedDay && activeMinute>=0;
             if(!exposed && (minute<0 || minute>=540) && !settle)return;
+            if(annual!=null && !exposed && !settle){
+                // Ignore warm-up ticks and the other expiries outside this segment.
+                if(checkedDate!=t.Date){
+                    checkedDate=t.Date;
+                    eligibleDate=global::Ninjex.EdgeLab.Deployment.AnnualPlayback.Contract(checkedDate)==Expiry;
+                }
+                if(!eligibleDate || t.Date<annual.Next)return;
+                if(t.Date!=annual.Next){Fault(t,"Missing session "+annual.Next.ToString("yyyy-MM-dd",inv));return;}
+            }
             try{
                 if(armed && exposed && t>=gateAt){
                     string problem=GateProblem();
@@ -406,9 +543,16 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if(exposed || (day!=DateTime.MinValue && !closedDay && net!=starting)){
                         Fault(t,"Previous session incomplete");return;
                     }
-                    activeMinute=-1;bucketQty=bucketPV=0;lateNQ=lateMNQ=minutesCaptured=0;
+                    mnqMinute=-1;activeMinute=-1;bucketQty=bucketPV=0;lateNQ=lateMNQ=minutesCaptured=0;
                     Log(t,"Session","07:00-16:00 ET");
                     day=t.Date;engine=new SignalEngine();starting=net;parked=false;closedDay=false;pending=null;
+                }
+                if(annual!=null && minute>=0 && minute<540){
+                    int prior=series==0?mnqMinute:activeMinute;
+                    if(minute>prior+1){
+                        Fault(t,"Missing "+(series==0?"MNQ":"NQ")+" minute or partial start. Replay from before 07:00 ET.");return;
+                    }
+                    if(series==0)mnqMinute=minute;
                 }
                 if(series==0 && minute<540 && pending==null && open==0 && requested==0)return;
                 if(minute<0)return;
@@ -429,12 +573,31 @@ namespace NinjaTrader.NinjaScript.Strategies
                     }
                     if(open>0 && closing && (t-exitAt).TotalSeconds>10){Fault(t,"Exit timeout");return;}
                     if(!closedDay && open==0){
+                        if(annual!=null){
+                            if(mnqMinute!=539 || minutesCaptured!=540 || engine.Gap){
+                                Fault(t,"Incomplete paired session. No checkpoint.");return;
+                            }
+                            string issue=GateProblem();
+                            if(issue!=null){Fault(t,issue);return;}
+                            if(!Flat()){
+                                if(minute>540)Fault(t,"Waiting for flat account at checkpoint");
+                                return;
+                            }
+                        }
                         engine.Push(540,0,0,0,0,0);
                         bestClose=Math.Max(bestClose,net);closedDay=true;
                         bestDay=Math.Max(bestDay,net-starting);
                         if(!qualified && policy.Qualified(net,bestDay)){
                             qualified=true;
-                            Log(t,"Qualified","Virtual evaluation target met. No automatic transition or further entries.");
+                            Log(t,"Qualified",keepTrading?"Target met. Playback continues with evaluation sizing.":
+                                "Virtual evaluation target met. No automatic transition or further entries.");
+                        }
+                        if(annual!=null){
+                            annual.Record(day,net,bestClose,bestDay,qualified);
+                            string nextExpiry=global::Ninjex.EdgeLab.Deployment.AnnualPlayback.Contract(annual.Next);
+                            string status=nextExpiry==null?"Complete":"Next "+annual.Next.ToString("yyyy-MM-dd",inv)+" MNQ "+nextExpiry;
+                            Log(t,"Checkpoint",status);
+                            if(nextExpiry!=Expiry)Print(Name+" | Annual "+studyId+" | "+status+" | export this segment");
                         }
                         Log(t,"Close","Gap="+engine.Gap+" Minutes="+minutesCaptured+" LateNQ="+lateNQ+" LateMNQ="+lateMNQ);
                     }
@@ -480,7 +643,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 int risk=Rules.Risk(next.Key,q,priceTicks,next.Swing);
                 int target=Rules.Target(next.Key,risk);
                 int qty=Rules.Size(Policy,policy.Funded,Room(),net-starting,.5*(risk+2)+2);
-                string blocked=qualified?"Evaluation completed":policy.BlockReason(Room(),net-starting,qty,risk);
+                string blocked=qualified && !keepTrading?"Evaluation completed":policy.BlockReason(Room(),net-starting,qty,risk);
                 if(blocked!=null){
                     Log(t,"Skip",next.Key+" "+blocked+" qty="+qty+" riskTicks="+risk+" today="+(net-starting));
                     return;
@@ -535,5 +698,28 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(open>0)Fault(time,"Daily limit reached on partial exit");
             }
         }
+    }
+
+    // Only the account's matching MNQ chart and this expiry's NQ feed are used.
+    // Historical variants cannot arm Sim101 or perform a prop preflight.
+    public sealed class NinjexSwingVwapPortfolio0326 : NinjexSwingVwapPortfolio
+    {
+        protected override string Expiry { get { return "03-26"; } }
+        protected override void AddSignalSeries(){AddDataSeries("NQ 03-26",BarsPeriodType.Minute,5);}
+    }
+    public sealed class NinjexSwingVwapPortfolio0626 : NinjexSwingVwapPortfolio
+    {
+        protected override string Expiry { get { return "06-26"; } }
+        protected override void AddSignalSeries(){AddDataSeries("NQ 06-26",BarsPeriodType.Minute,5);}
+    }
+    public sealed class NinjexSwingVwapPortfolio0926 : NinjexSwingVwapPortfolio
+    {
+        protected override string Expiry { get { return "09-26"; } }
+        protected override void AddSignalSeries(){AddDataSeries("NQ 09-26",BarsPeriodType.Minute,5);}
+    }
+    public sealed class NinjexSwingVwapPortfolio1226 : NinjexSwingVwapPortfolio
+    {
+        protected override string Expiry { get { return "12-26"; } }
+        protected override void AddSignalSeries(){AddDataSeries("NQ 12-26",BarsPeriodType.Minute,5);}
     }
 }
