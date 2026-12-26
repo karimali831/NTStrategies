@@ -1,4 +1,4 @@
-// EdgeLab EL-08B. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// EdgeLab EL-08C. Frozen V6E.2 signals. MNQ 5-minute Last chart.
 // Only Playback101 and Sim101 can send simulated orders. Preflight and account monitoring never submit.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
@@ -268,6 +268,124 @@ namespace Ninjex.EdgeLab.Deployment
         public void Dispose(){lease.Dispose();}
     }
 
+    // Use the order object for identity. Native order IDs can change. Only snapshots
+    // from OnOrderUpdate count as acknowledgements, including Accepted-only stops.
+    internal sealed class BracketBook
+    {
+        sealed class Leg {
+            public Order Order;
+            public string Group;
+            public bool Stop, Active, Terminal;
+            public int Remaining, Basis;
+        }
+        readonly List<Leg> legs=new List<Leg>();
+        readonly List<int> lots=new List<int>();
+        readonly int side, risk, target;
+        public BracketBook(int direction,int riskTicks,int targetTicks){
+            side=direction;risk=riskTicks;target=targetTicks;
+        }
+        static int Ticks(double price){
+            if(!(price>0) || price*4!=Math.Round(price*4))throw new InvalidDataException("Invalid MNQ price");
+            return checked((int)(price*4));
+        }
+        public void Enter(double price,int qty){
+            for(int i=0;i<qty;i++)lots.Add(Ticks(price));
+        }
+        public void Exit(Order order,int qty){
+            Leg leg=legs.Find(x=>x.Order==order);
+            if(leg==null)throw new InvalidDataException("Unrecognized bracket execution");
+            for(int i=0;i<qty;i++)if(!lots.Remove(leg.Basis))
+                throw new InvalidDataException("Exit has no matching entry lot");
+        }
+        public void Update(Order order,OrderState state,int quantity,int filled,double limit,double stop){
+            if(order.OrderAction!=(side>0?OrderAction.Sell:OrderAction.BuyToCover))
+                throw new InvalidDataException("Wrong protective order side");
+            var leg=legs.Find(x=>x.Order==order);
+            if(leg==null){leg=new Leg{Order=order};legs.Add(leg);}
+            bool terminal=state==OrderState.Filled || state==OrderState.Cancelled;
+            if(leg.Terminal && !terminal)throw new InvalidDataException("Terminal bracket became active");
+            leg.Terminal=terminal;
+            leg.Active=state==OrderState.Accepted || state==OrderState.Working || state==OrderState.PartFilled;
+            if(!leg.Active)return;
+            if(quantity<=filled || filled<0 || (stop>0)==(limit>0))
+                throw new InvalidDataException("Invalid protective quantity or price");
+            if(order.OrderType!=(stop>0?OrderType.StopMarket:OrderType.Limit))
+                throw new InvalidDataException("Unexpected protective order type");
+            leg.Group=order.Oco;
+            leg.Stop=stop>0;
+            leg.Basis=leg.Stop?Ticks(stop)+side*risk:Ticks(limit)-side*target;
+            leg.Remaining=quantity-filled;
+        }
+        public bool Settled {
+            get {return !legs.Exists(x=>!x.Terminal);}
+        }
+        public bool Covered(int open){
+            if(open<=0 || lots.Count!=open)return false;
+            // V6 has at most two contracts. Match one stop and one target per
+            // OCO group, at the correct offsets from the actual partial fills.
+            int matched=0,mask=0;
+            foreach(var leg in legs){
+                if(leg.Terminal)continue;
+                if(!leg.Active || string.IsNullOrWhiteSpace(leg.Group))return false;
+                int peers=0;
+                foreach(var other in legs){
+                    if(other==leg || other.Terminal || other.Group!=leg.Group)continue;
+                    if(!other.Active || other.Stop==leg.Stop || other.Basis!=leg.Basis ||
+                        other.Remaining!=leg.Remaining)return false;
+                    peers++;
+                }
+                if(peers!=1)return false;
+                if(!leg.Stop)continue;
+                int needed=leg.Remaining;
+                for(int i=0;i<lots.Count && needed>0;i++){
+                    if((mask&(1<<i))!=0 || lots[i]!=leg.Basis)continue;
+                    mask|=1<<i;matched++;needed--;
+                }
+                if(needed!=0)return false;
+            }
+            return matched==open;
+        }
+    }
+
+    // Only the two native simulators can acquire a writer. The marker is durable
+    // before submission. A crash, forced disable or failure requires reconciliation.
+    internal sealed class SimulationLease : IDisposable
+    {
+        readonly FileStream handle;
+        readonly string marker;
+        public readonly string StopPath;
+        public bool Pending {get;private set;}
+        public SimulationLease(string dir,string account){
+            if(account!="Sim101" && account!="Playback101")throw new InvalidOperationException("Simulator required");
+            string root=Path.Combine(dir,"Safety");
+            Directory.CreateDirectory(root);
+            string prefix=Path.Combine(root,account);
+            marker=prefix+".pending";
+            StopPath=prefix+".stop";
+            handle=new FileStream(prefix+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            try{
+                if(File.Exists(marker))throw new InvalidOperationException("Unresolved entry. Reconcile positions and orders before archiving "+marker);
+                CheckStop();
+            }catch{Dispose();throw;}
+        }
+        public void CheckStop(){
+            if(File.Exists(StopPath))throw new InvalidOperationException("Emergency stop requested");
+        }
+        public void Begin(string detail){
+            CheckStop();
+            byte[] data=System.Text.Encoding.UTF8.GetBytes(detail);
+            using(var f=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                f.Write(data,0,data.Length);f.Flush(true);
+            }
+            Pending=true;
+        }
+        public void ConfirmFlat(){
+            if(!Pending)return;
+            File.Delete(marker);Pending=false;
+        }
+        public void Dispose(){handle.Dispose();}
+    }
+
     // A linked study advances only on a verified, flat, complete trading day.
     // These dates describe the recorded V6 sample, not a general holiday calendar.
     public sealed class AnnualPlayback : IDisposable
@@ -394,12 +512,85 @@ namespace NinjaTrader.NinjaScript.Strategies
         SignalEngine engine;
         SignalEngine.Idea pending;
         DateTime day, due, lastNQ, lastMNQ, sentAt, exitAt;
-        bool armed, halted, parked, closing, closedDay, stopSeen, targetSeen;
+        bool armed, halted, parked, closing, closedDay;
         int requested, received, open, direction;
         double net, bestClose, starting, average;
         string tag;
         StreamWriter writer;
-        readonly HashSet<string> executions=new HashSet<string>();
+        readonly object safetySync=new object();
+        global::Ninjex.EdgeLab.Deployment.SimulationLease lease;
+        global::Ninjex.EdgeLab.Deployment.BracketBook book;
+        readonly HashSet<string> submitted=new HashSet<string>();
+        readonly Dictionary<string,string> executions=new Dictionary<string,string>();
+        System.Threading.Timer watchdog;
+        int queued;
+        DateTime uncovered,settling,lastMark,positionDrift;
+        bool SamePrimaryPosition(){
+            var owned=Positions[0];
+            var actual=PositionsAccount[0];
+            return owned!=null && actual!=null && owned.MarketPosition==actual.MarketPosition &&
+                owned.Quantity==actual.Quantity;
+        }
+        bool protectedOnce;
+        Order entryOrder;
+        bool simClock {get{return route==global::Ninjex.EdgeLab.Deployment.ExecutionRoute.Sim101;}}
+        // Playback deadlines advance only on market time, even when paused at Max.
+        DateTime SafetyTime(DateTime eventTime){return simClock?EasternNow():eventTime;}
+        void ObserveProtection(DateTime now){
+            if(open<=0 || closing){uncovered=DateTime.MinValue;return;}
+            if(book!=null && book.Covered(open)){
+                if(uncovered!=DateTime.MinValue || !protectedOnce)
+                    Log(now,"Protected",tag+" qty="+open);
+                protectedOnce=true;uncovered=DateTime.MinValue;
+            }else if(uncovered==DateTime.MinValue)uncovered=now;
+        }
+        void Supervise(DateTime now){
+            if(!armed || halted || lease==null || !lease.Pending)return;
+            if(requested>0 && (now-sentAt).TotalSeconds>=10){Fault(now,"Entry not completely filled");return;}
+            if(closing && (now-exitAt).TotalSeconds>=10){Fault(now,"Exit timeout");return;}
+            if(open>0 && !closing){
+                var held=Positions[0];
+                if(!SamePrimaryPosition() || held.Quantity!=open ||
+                    held.MarketPosition!=(direction>0?MarketPosition.Long:MarketPosition.Short)){
+                    if(positionDrift==DateTime.MinValue)positionDrift=now;
+                    else if((now-positionDrift).TotalSeconds>=2){
+                        Fault(now,"Simulator and strategy exposure disagree. Reconcile manually",false);return;
+                    }
+                }else positionDrift=DateTime.MinValue;
+                if(uncovered!=DateTime.MinValue && (now-uncovered).TotalSeconds>=(protectedOnce?1:3)){
+                    Fault(now,"Bracket coverage missing or mismatched qty="+open);return;
+                }
+                if(simClock && (now-lastMark).TotalSeconds>=15){Fault(now,"Stale MNQ feed during exposure");return;}
+            }
+            if(open==0 && requested==0 && !closing && received>0){
+                if(book.Settled && AccountFlat()){
+                    lease.ConfirmFlat();
+                    Log(now,"Reconciled",tag+" flat with no working orders");
+                    return;
+                }
+                if((now-settling).TotalSeconds>=3)Fault(now,"Exit not reconciled with account or brackets");
+            }
+        }
+        void QueueSafetyCheck(object unused){
+            if(System.Threading.Interlocked.Exchange(ref queued,1)!=0)return;
+            try{TriggerCustomEvent(SafetyCheck,null);}
+            catch(Exception){System.Threading.Interlocked.Exchange(ref queued,0);}
+        }
+        void SafetyCheck(object unused){
+            try{
+                lock(safetySync){
+                    if(State!=State.Realtime || !armed || halted || lease==null)return;
+                    DateTime now=simClock?EasternNow():lastMNQ;
+                    try{
+                        lease.CheckStop();
+                        string problem=GateProblem();
+                        if(problem!=null){Fault(now,"Supervisor - "+problem);return;}
+                        if(simClock)Supervise(now);
+                    }catch(Exception ex){Fault(now,ex.Message);}
+                }
+            }finally{System.Threading.Interlocked.Exchange(ref queued,0);}
+        }
+
 
         [NinjaScriptProperty]
         [Display(Name="Execution mode", GroupName="EdgeLab deployment", Order=1)]
@@ -492,7 +683,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         void StopMonitor(string reason){
             halted=true;pending=null;
             try{Log(EasternNow(),"MonitorBlocked",reason);}catch(Exception){}
-            Print(Name+" | EL-08B MONITOR BLOCKED | "+reason+" | NO ORDERS");
+            Print(Name+" | EL-08C MONITOR BLOCKED | "+reason+" | NO ORDERS");
         }
         void StartMonitor(string dir){
             lock(monitorSync){
@@ -510,7 +701,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         boundAccount.Get(AccountItem.NetLiquidation,Currency.UsDollar),InitializeHistory);
                     string status=policy.Plan+" "+policy.Phase+" "+ledger.Summary();
                     Log(now,"MonitorStart",status);
-                    Print(Name+" | EL-08B READ ONLY | "+status+" | NO ORDERS");
+                    Print(Name+" | EL-08C READ ONLY | "+status+" | NO ORDERS");
                 }catch(Exception ex){StopMonitor(ex.Message);}
             }
         }
@@ -534,7 +725,16 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
         }
         protected override void OnConnectionStatusUpdate(ConnectionStatusEventArgs update){
-            if(!monitoring || !object.ReferenceEquals(update.Connection,boundConnection))return;
+            if(!object.ReferenceEquals(update.Connection,boundConnection))return;
+            if(!monitoring){
+                lock(safetySync){
+                    if(State!=State.Realtime || !armed || halted)return;
+                    if(update.Status!=ConnectionStatus.Connected || update.PriceStatus!=ConnectionStatus.Connected)
+                        Fault(SafetyTime(lastMNQ),"Simulator connection interrupted. Verify positions and orders before restart",
+                            update.Status==ConnectionStatus.Connected);
+                }
+                return;
+            }
             lock(monitorSync){
                 if(State==State.Realtime && !halted && ledger!=null &&
                     (update.Status!=ConnectionStatus.Connected || update.PriceStatus!=ConnectionStatus.Connected))
@@ -618,14 +818,15 @@ namespace NinjaTrader.NinjaScript.Strategies
         string PlatformProblem(){
             if(StartBehavior!=StartBehavior.WaitUntilFlat)return "Requires WaitUntilFlat";
             if(SetOrderQuantity!=SetOrderQuantity.Strategy)return "Requires strategy order quantity";
+            if(ConnectionLossHandling!=ConnectionLossHandling.StopStrategy)return "Requires StopStrategy on connection loss";
+            if(StopTargetHandling!=StopTargetHandling.PerEntryExecution)return "Requires per-entry execution brackets";
             if(RealtimeErrorHandling!=RealtimeErrorHandling.StopCancelClose)return "Requires StopCancelClose";
             if(BarsArray[0].Instrument.FullName!="MNQ "+Expiry || BarsArray[1].Instrument.FullName!="NQ "+Expiry)
                 return "Expected matching MNQ and NQ "+Expiry;
             return null;
         }
         bool Flat(){
-            if(Position==null || PositionAccount==null || Position.MarketPosition!=MarketPosition.Flat ||
-               PositionAccount.MarketPosition!=MarketPosition.Flat)return false;
+            if(!SamePrimaryPosition() || Positions[0].MarketPosition!=MarketPosition.Flat || Positions[0].Quantity!=0)return false;
             lock(Account.Orders)foreach(Order o in Account.Orders)
                 if(o.Instrument!=null && o.Instrument.FullName==BarsArray[0].Instrument.FullName &&
                    o.OrderState!=OrderState.Filled && o.OrderState!=OrderState.Cancelled && o.OrderState!=OrderState.Rejected)return false;
@@ -637,13 +838,15 @@ namespace NinjaTrader.NinjaScript.Strategies
                 AnnualReplayId=string.Empty;
                 FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=false;
-                Description="EL-08B | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
+                Description="EL-08C | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
                 Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research;
                 Phase=global::Ninjex.EdgeLab.Deployment.AccountPhase.Evaluation;
                 ExpectedAccount=string.Empty;
                 EnableSimOrders=false;
                 Calculate=Calculate.OnBarClose;
+                ConnectionLossHandling=ConnectionLossHandling.StopStrategy;
+                StopTargetHandling=StopTargetHandling.PerEntryExecution;
                 EntriesPerDirection=1; BarsRequiredToTrade=1;
                 EntryHandling=EntryHandling.AllEntries;
                 StartBehavior=StartBehavior.WaitUntilFlat;
@@ -682,7 +885,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 boundAccount=Account;
                 boundConnection=Account==null?null:Account.Connection;
                 if(monitoring){
-                    Print(Name+" | EL-08B monitor log | "+path);
+                    Print(Name+" | EL-08C monitor log | "+path);
                     StartMonitor(dir);return;
                 }
                 string problem=GateProblem();
@@ -690,7 +893,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                     string issue=Preflight();
                     problem="Prop preflight "+(issue==null?"account checks passed":("blocked: "+issue))+" | NO ORDERS";
                 }
-                if(problem==null && !Flat())problem="MNQ position or working orders at startup";
+                if(problem==null && !AccountFlat())problem="MNQ position or working orders at startup. Check entire simulator";
+                if(problem==null){
+                    try{lease=new global::Ninjex.EdgeLab.Deployment.SimulationLease(dir,Account.Name);}
+                    catch(Exception ex){problem="Simulator blocked - "+ex.Message;}
+                }
                 if(problem==null && studyId.Length>0){
                     try{
                         annual=new global::Ninjex.EdgeLab.Deployment.AnnualPlayback(dir,studyId,policy.Plan,Expiry,studyStart);
@@ -699,14 +906,26 @@ namespace NinjaTrader.NinjaScript.Strategies
                             " | net "+net+" | remaining "+Room());
                     }catch(Exception ex){problem="Annual playback blocked - "+ex.Message;}
                 }
+                if(problem!=null && lease!=null){lease.Dispose();lease=null;}
                 armed=problem==null;
                 Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+policy.Funded+" seconds="+WaitSeconds+
-                    " EL-08B mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
+                    " EL-08C mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
                     (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified+" first="+studyStart)+
                     (armed?"":" reason="+problem));
-                Print(Name+" EL-08B | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+                Print(Name+" EL-08C | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+                if(armed){
+                    Print(Name+" | Emergency stop file | "+lease.StopPath);
+                    watchdog=new System.Threading.Timer(QueueSafetyCheck,null,250,250);
+                }
             }else if(State==State.Terminated){
-                armed=false;
+                lock(safetySync){
+                    armed=false;
+                    if(watchdog!=null){watchdog.Dispose();watchdog=null;}
+                    if(lease!=null){
+                        if(lease.Pending)Print(Name+" | RECONCILE simulator positions and orders. Unresolved entry marker retained.");
+                        lease.Dispose();lease=null;
+                    }
+                }
                 if(monitoring){
                     lock(monitorSync){
                         if(ledger!=null){ledger.Dispose();ledger=null;}
@@ -729,13 +948,21 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             if(writer!=null)writer.WriteLine(string.Format(inv,"{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2},{3},{4},{5}",time,evt,detail.Replace(',',' ').Replace('\n',' ').Replace('\r',' '),net,bestClose,Room()));
         }
-        void Fault(DateTime time,string why){
+        void Fault(DateTime time,string why,bool requestClose=true){
             if(halted)return;
-            halted=true;pending=null;
+            bool shutdown=armed && lease!=null && lease.Pending;
+            halted=true;armed=false;pending=null;
             try {Log(time,"Halt",why);} catch(Exception) {}
             Print(Name+" halted | "+why);
-            if(armed && (open>0 || requested>0 || closing) && GateProblem()==null)CloseStrategy("EL6Fault");
-            armed=false;
+            if(!shutdown)return;
+            // Latch before calling NT. CloseStrategy may deliver callbacks synchronously.
+            // Native order errors are already handled by StopCancelClose.
+            try{
+                if(requestClose && GateProblem()==null && SamePrimaryPosition()){
+                    Print(Name+" | Requesting simulator strategy shutdown. Verify flat and all cancellations.");
+                    CloseStrategy("EL6Fault");
+                }else Print(Name+" | MANUAL CHECK REQUIRED. Verify simulator exposure and orders.");
+            }catch(Exception ex){Print(Name+" | Shutdown failed. Check simulator immediately. "+ex.Message);}
         }
         bool Chosen(string key){return Models.Contains("|"+key+"|");}
         // OnMarketData is the only source of trades. Chart times are bar-end times.
@@ -767,7 +994,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
 
         protected override void OnMarketData(MarketDataEventArgs update){
-            if(!monitoring){ProcessMarketData(update);return;}
+            if(!monitoring){
+                lock(safetySync){ProcessMarketData(update);}
+                return;
+            }
             lock(monitorSync){
                 if(State!=State.Realtime || halted || ledger==null || update.MarketDataType!=MarketDataType.Last)return;
                 try{
@@ -803,6 +1033,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(t.Date!=annual.Next){Fault(t,"Missing session "+annual.Next.ToString("yyyy-MM-dd",inv));return;}
             }
             try{
+                if(armed && lease!=null && lease.Pending){
+                    Supervise(SafetyTime(t));
+                    if(halted)return;
+                    if(simClock && series==0)lastMark=EasternNow();
+                }
                 if(armed && exposed && t>=gateAt){
                     string problem=GateProblem();
                     if(problem!=null){Fault(t,"Exposure check - "+problem);return;}
@@ -841,6 +1076,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(minute<0)return;
                 if(minute>=540){
                     if(series!=0)return;
+                    if(positionDrift!=DateTime.MinValue){Fault(t,"Position drift at time exit",false);return;}
                     if(bucketQty>0){
                         engine.Push(activeMinute,bucketHigh,bucketLow,bucketLast,bucketQty,bucketPV);
                         bucketQty=bucketPV=0;
@@ -850,11 +1086,15 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if(open>0 && !closing){
                         string problem=GateProblem();
                         if(!armed || problem!=null){Fault(t,"Time exit - "+(problem ?? "Disarmed"));return;}
-                        closing=true;exitAt=t;
+                        closing=true;exitAt=SafetyTime(t);
                         if(direction==1)ExitLong(0,open,"EL6Time",tag);
                         else ExitShort(0,open,"EL6Time",tag);
                     }
-                    if(open>0 && closing && (t-exitAt).TotalSeconds>10){Fault(t,"Exit timeout");return;}
+                    if(halted)return;
+                    if(lease!=null && lease.Pending){
+                        Supervise(SafetyTime(t));
+                        if(halted || lease.Pending)return;
+                    }
                     if(!closedDay && open==0){
                         if(annual!=null){
                             if(mnqMinute!=539 || minutesCaptured!=540 || engine.Gap){
@@ -902,9 +1142,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                     pending=idea;due=confirmed.AddSeconds(WaitSeconds);
                     return;
                 }
-                if(requested>0 && (t-sentAt).TotalSeconds>10){Fault(t,"Entry not completely filled");return;}
+
                 if(open>0){
-                    if((!stopSeen || !targetSeen) && (t-sentAt).TotalSeconds>3){Fault(t,"Bracket not confirmed");return;}
+
                     double mark=(update.Price-average)*direction*2*open-2*open;
                     if(Room()+mark<=0)Fault(t,"Virtual loss floor touched");
                     else if(policy.HasDailyLimit && net-starting+mark<=-global::Ninjex.EdgeLab.Deployment.SessionPolicy.DailyLimit)
@@ -936,50 +1176,104 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(!armed){Log(t,"Preview",detail);return;}
                 string entryProblem=GateProblem();
                 if(entryProblem!=null){Fault(t,"Entry blocked - "+entryProblem);return;}
-                if(!Flat()){Fault(t,"MNQ position or working orders at entry");return;}
-                Log(t,"Intent",detail);
+                if(lease==null || lease.Pending || !AccountFlat()){
+                    Fault(t,"MNQ position or working orders at entry. Verify simulator flat");return;
+                }
                 tag="EL6"+next.Key+t.ToString("yyyyMMddHHmmss",inv);
-                sentAt=t;direction=q;requested=qty;received=0;average=0;stopSeen=targetSeen=false;
+                if(!submitted.Add(next.Key+due.ToString("yyyyMMddHHmmss",inv))){Fault(t,"Duplicate entry "+tag);return;}
+                lease.Begin(tag+" MNQ "+Expiry+" "+detail);
+                Log(t,"Intent",detail);
+                sentAt=lastMark=SafetyTime(t);direction=q;requested=qty;received=0;average=0;
+                protectedOnce=false;uncovered=positionDrift=DateTime.MinValue;entryOrder=null;
+                book=new global::Ninjex.EdgeLab.Deployment.BracketBook(q,risk,target);
                 SetStopLoss(tag,CalculationMode.Ticks,risk,false);
                 SetProfitTarget(tag,CalculationMode.Ticks,target);
+                if(!armed || halted)return;
+                lease.CheckStop();
+                if(GateProblem()!=null || !AccountFlat()){Fault(t,"Simulator changed during submission");return;}
                 if(q>0)EnterLong(0,qty,tag);else EnterShort(0,qty,tag);
             }catch(Exception ex){Fault(t,ex.Message);}
         }
         protected override void OnOrderUpdate(Order order,double limitPrice,double stopPrice,int quantity,
             int filled,double averageFillPrice,OrderState orderState,DateTime time,ErrorCode error,string comment){
-            if(!armed || halted || order==null)return;
-            Log(time,"Order",order.Name+" "+orderState+" qty="+quantity+" stop="+stopPrice+" limit="+limitPrice+" "+error);
-            if(error!=ErrorCode.NoError || orderState==OrderState.Rejected || orderState==OrderState.Unknown ||
-                (order.Name==tag && orderState==OrderState.Cancelled)){
-                Fault(time,"Order error "+order.Name+" "+orderState);return;
-            }
-            if(order.FromEntrySignal==tag && (orderState==OrderState.Accepted || orderState==OrderState.Working)){
-                if(stopPrice>0)stopSeen=true;
-                if(limitPrice>0)targetSeen=true;
+            lock(safetySync){
+                if(!armed || halted)return;
+                try{
+                    if(order==null){Fault(time,"Missing order");return;}
+                    Log(time,"Order",order.Name+" "+orderState+" qty="+quantity+" stop="+stopPrice+" limit="+limitPrice+" "+error);
+                    if(error!=ErrorCode.NoError || orderState==OrderState.Rejected){
+                        Fault(time,"Order error "+order.Name+" "+orderState+" - native StopCancelClose",false);return;
+                    }
+                    if(orderState==OrderState.Unknown){Fault(time,"Unknown order state");return;}
+                    if(string.IsNullOrEmpty(tag)){Fault(time,"Order without an entry");return;}
+                    if(order.Name==tag){
+                        if(quantity!=(requested>0?requested:received) ||
+                            order.OrderAction!=(direction>0?OrderAction.Buy:OrderAction.SellShort)){
+                            Fault(time,"Entry quantity or side changed");return;
+                        }
+                        if(entryOrder!=null && entryOrder!=order){Fault(time,"Duplicate native entry");return;}
+                        entryOrder=order;
+                        if(orderState==OrderState.Cancelled)Fault(time,"Entry cancelled");
+                        return;
+                    }
+                    if(order.FromEntrySignal!=tag || book==null){
+                        if(orderState!=OrderState.Cancelled && orderState!=OrderState.Filled)
+                            Fault(time,"Unexpected active order");
+                        return;
+                    }
+                    if(order.Name=="EL6Time" && closing){
+                        if(orderState==OrderState.Cancelled)Fault(time,"Time exit cancelled");
+                        return;
+                    }
+                    book.Update(order,orderState,quantity,filled,limitPrice,stopPrice);
+                    ObserveProtection(SafetyTime(time));
+                }catch(Exception ex){Fault(time,ex.Message);}
             }
         }
         protected override void OnExecutionUpdate(Execution execution,string executionId,double price,
             int quantity,MarketPosition marketPosition,string orderId,DateTime time){
-            if(!armed || halted)return;
-            if(execution==null || execution.Order==null || string.IsNullOrEmpty(executionId) || quantity<=0){
-                Fault(time,"Incomplete execution");return;
-            }
-            if(!executions.Add(orderId+"/"+executionId))return;
-            Order o=execution.Order;
-            if(o.Name==tag && requested>0 && received+quantity<=requested){
-                average=(average*open+price*quantity)/(open+quantity);
-                open+=quantity;received+=quantity;
-                if(received==requested)requested=0;
-            }else if(o.FromEntrySignal==tag && open>=quantity && requested==0){
-                net+=((price-average)*direction*2-2)*quantity;
-                open-=quantity;if(open==0)closing=false;
-            }else{Fault(time,"Unexpected or interleaved fill");return;}
-            Log(time,"Fill",o.Name+" "+tag+" qty="+quantity+" price="+price+" open="+open);
-            if(Room()<=0)Fault(time,"Virtual loss floor reached");
-            else if(policy.HasDailyLimit && net-starting<=-global::Ninjex.EdgeLab.Deployment.SessionPolicy.DailyLimit){
-                parked=true;pending=null;
-                Log(time,"Park","Virtual daily limit reached");
-                if(open>0)Fault(time,"Daily limit reached on partial exit");
+            lock(safetySync){
+                if(!armed || halted)return;
+                try{
+                    if(execution==null || execution.Order==null || string.IsNullOrWhiteSpace(executionId) ||
+                        quantity<=0 || !(price>0) || double.IsInfinity(price) || price*4!=Math.Round(price*4)){
+                        Fault(time,"Incomplete execution");return;
+                    }
+                    Order o=execution.Order;
+                    string identity=o.Name+"|"+o.FromEntrySignal+"|"+quantity+"|"+price.ToString("R",inv);
+                    string prior;
+                    if(executions.TryGetValue(executionId,out prior)){
+                        if(identity!=prior)Fault(time,"Conflicting execution ID");
+                        return;
+                    }
+                    executions.Add(executionId,identity);
+                    if(o.Name==tag && requested>0 && received+quantity<=requested){
+                        if((entryOrder!=null && entryOrder!=o) ||
+                           o.OrderAction!=(direction>0?OrderAction.Buy:OrderAction.SellShort)){
+                            Fault(time,"Unexpected entry identity or side");return;
+                        }
+                        entryOrder=o;book.Enter(price,quantity);
+                        average=(average*open+price*quantity)/(open+quantity);
+                        open+=quantity;received+=quantity;
+                        if(received==requested)requested=0;
+                    }else if(o.FromEntrySignal==tag && open>=quantity && requested==0){
+                        if(o.OrderAction!=(direction>0?OrderAction.Sell:OrderAction.BuyToCover)){
+                            Fault(time,"Unexpected exit side");return;
+                        }
+                        if(o.Name!="EL6Time" || !closing)book.Exit(o,quantity);
+                        net+=((price-average)*direction*2-2)*quantity;
+                        open-=quantity;
+                        if(open==0){closing=false;settling=SafetyTime(time);}
+                    }else{Fault(time,"Unexpected or interleaved fill");return;}
+                    Log(time,"Fill",o.Name+" "+tag+" qty="+quantity+" price="+price+" open="+open);
+                    ObserveProtection(SafetyTime(time));
+                    if(Room()<=0)Fault(time,"Virtual loss floor reached");
+                    else if(policy.HasDailyLimit && net-starting<=-global::Ninjex.EdgeLab.Deployment.SessionPolicy.DailyLimit){
+                        parked=true;pending=null;
+                        Log(time,"Park","Virtual daily limit reached");
+                        if(open>0)Fault(time,"Daily limit reached on partial exit");
+                    }
+                }catch(Exception ex){Fault(time,ex.Message);}
             }
         }
     }
