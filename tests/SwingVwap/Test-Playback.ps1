@@ -289,6 +289,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Mode=ExecutionRoute.Playback101;
             a.Profile=AccountPlan.LucidFlex50KDaily1200;
             a.ContinueEvaluation=true;
+            Check(a.FirstPairedSession==ReplayStart.Dec31_2025,"Default paired date");
+            a.FirstPairedSession=ReplayStart.Dec30_2025; // existing EL-08A.1 tests
             a.AnnualReplayId=id;
             a.EnablePlaybackOrders=true;
             if(edit!=null)edit(a);
@@ -313,6 +315,38 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Tick(0,at.AddHours(9).AddSeconds(1),100000);
         }
         static int Occurrences(string s,string tag){return s.Split(new[]{tag},StringSplitOptions.None).Length-1;}
+        static void PartialDecemberChecks(){
+            DateTime dec30=AnnualPlayback.First,dec31=dec30.AddDays(1),jan2=dec30.AddDays(3);
+            Action<NinjexSwingVwapPortfolio> from31=s=>s.FirstPairedSession=ReplayStart.Dec31_2025;
+            Action<NinjexSwingVwapPortfolio> from2=s=>s.FirstPairedSession=ReplayStart.Jan02_2026;
+            var a=Segment("03-26","LateMNQ",from31);
+            a.Tick(1,dec30.AddHours(7),100000);
+            a.Tick(0,dec30.AddHours(18),100000);
+            for(int m=420;m<=960;m++){
+                a.Tick(1,dec31.AddMinutes(m),100000);
+                a.Tick(0,dec31.AddMinutes(m),100000);
+            }
+            string log=Finish(a);
+            Check(a.orders==0 && Occurrences(log,",Session,")==1 &&
+                log.Contains(",Checkpoint,Next 2026-01-02 MNQ 03-26,0,0,2000") && !log.Contains(",Halt,"),log);
+            Check(Finish(Segment("03-26","LateMNQ",from2)).Contains("Initial checkpoint does not match"),"Start mismatch");
+            a=Segment("03-26","LateMNQ",from31);
+            PairedDay(a,jan2.AddDays(-1));
+            PairedDay(a,jan2);
+            log=Finish(a);
+            Check(a.orders==1 && log.Contains("next=20260102") && log.Contains("Next 2026-01-05"),log);
+            a=Segment("03-26","JanOnly",from2);
+            PairedDay(a,dec31);
+            PairedDay(a,jan2);
+            log=Finish(a);
+            Check(a.orders==1 && !log.Contains(",Halt,") && Occurrences(log,",Session,")==1,log);
+            a=Segment("03-26","GapCheck",from31);
+            a.Tick(1,jan2.AddHours(7),100000);
+            Check(Finish(a).Contains("Missing session 2025-12-31"),"Unselected gap bypass");
+            Check(Finish(Segment("03-26","BadDate",s=>s.FirstPairedSession=(ReplayStart)99))
+                .Contains("Unknown annual start"),"Invalid date");
+            Console.WriteLine("PASS: partial December, flat Dec 31 checkpoint, Jan 2 restart, explicit Jan 2 start and gap checks");
+        }
         static void AnnualChecks(){
             DateTime first=AnnualPlayback.First;
             var a=Segment("03-26","Missing");
@@ -373,6 +407,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             NinjaTrader.Core.Globals.UserDataDir=path;
             DeploymentChecks();
             AnnualChecks();
+            PartialDecemberChecks();
             var a=Start();
             a.Account.Connection.Status=ConnectionStatus.Disconnected;
             foreach(int i in new[]{0,1}){

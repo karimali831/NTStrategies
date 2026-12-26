@@ -1,4 +1,4 @@
-// EdgeLab EL-08A.1. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// EdgeLab EL-08A.2. Frozen V6E.2 signals. MNQ 5-minute Last chart.
 // Only Playback101 and Sim101 can send simulated orders. Prop preflight never submits.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
@@ -116,6 +116,7 @@ namespace Ninjex.EdgeLab.Deployment
     public enum ExecutionRoute { ObserveOnly, Playback101, Sim101, PropPreflight }
     public enum AccountPlan { V6Research, LucidFlex50KDaily1200, LucidFlex50KNoDailyLimit }
     public enum AccountPhase { Evaluation, Funded }
+    public enum ReplayStart { Dec31_2025, Dec30_2025, Jan02_2026 }
 
     // Virtual budgets for an isolated run or linked Playback101 study. Never authorizes a broker account.
     public sealed class SessionPolicy
@@ -185,18 +186,27 @@ namespace Ninjex.EdgeLab.Deployment
             if(!Amount(net) || !Amount(peak) || !Amount(best) || peak<Math.Max(0,net) || best<0 ||
                 net<=global::Ninjex.EdgeLab.V6.Rules.Floor(peak))throw new InvalidDataException("Invalid playback equity");
         }
-        public AnnualPlayback(string root,string id,AccountPlan plan,string expiry){
+        public AnnualPlayback(string root,string id,AccountPlan plan,string expiry,ReplayStart start){
+            // Require an explicit boundary. Never infer a later start from missing ticks or files.
+            switch(start){
+                case ReplayStart.Dec30_2025: Next=First;break;
+                case ReplayStart.Dec31_2025: Next=new DateTime(2025,12,31);break;
+                case ReplayStart.Jan02_2026: Next=new DateTime(2026,1,2);break;
+                default:throw new ArgumentException("Unknown annual start");
+            }
             if(string.IsNullOrEmpty(id) || id.Length>32)throw new ArgumentException("Use a 1-32 character annual ID");
             foreach(char c in id)if(!((c>='A' && c<='Z') || (c>='a' && c<='z') ||
                 (c>='0' && c<='9') || c=='-' || c=='_'))throw new ArgumentException("Annual ID uses letters, digits, _ or - only");
-            profile="EL08A1|"+plan+"|Evaluation|";
+            // Keep the original December 30 checkpoint format for pre-existing studies.
+            profile="EL08A1|"+plan+"|Evaluation|"+(Next==First?"":Next.ToString("yyyyMMdd",inv)+"|");
             folder=Path.Combine(root,"Annual","run-"+id);
             Directory.CreateDirectory(folder);
             lease=new FileStream(Path.Combine(folder,"run.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             try{
-                Next=First;
                 var files=Directory.GetFiles(folder,"*.state");
                 Array.Sort(files,StringComparer.Ordinal);
+                if(files.Length>0 && !string.Equals(files[0],FileFor(Next),StringComparison.Ordinal))
+                    throw new InvalidDataException("Check First paired session and annual ID. Initial checkpoint does not match.");
                 foreach(string file in files){
                     if(Next>Last || !string.Equals(file,FileFor(Next),StringComparison.Ordinal))
                         throw new InvalidDataException("Missing or unexpected playback checkpoint");
@@ -245,6 +255,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         bool HistoricalPair { get { return Expiry!="03-27"; } }
         bool keepTrading;
         string studyId;
+        global::Ninjex.EdgeLab.Deployment.ReplayStart studyStart;
         global::Ninjex.EdgeLab.Deployment.AnnualPlayback annual;
         int mnqMinute=-1;
         DateTime checkedDate;
@@ -302,13 +313,18 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name="Annual replay ID (blank = independent)", GroupName="Playback101 study", Order=2)]
         public string AnnualReplayId {get;set;}
 
+        [NinjaScriptProperty]
+        [Display(Name="First paired session", GroupName="Playback101 study", Order=3)]
+        public global::Ninjex.EdgeLab.Deployment.ReplayStart FirstPairedSession {get;set;}
+
         // The native strategy Account selector is the sole routing authority.
         // A string is never resolved into an account or used to redirect an order.
         string GateProblem(){
             if(State!=State.Realtime)return "Strategy is not realtime";
             if(policy==null || !policy.Valid)return "Invalid account profile or phase";
             if(route!=Mode || policy.Plan!=Profile || policy.Phase!=Phase)return "Deployment settings changed";
-            if(keepTrading!=ContinueEvaluation || studyId!=(AnnualReplayId??string.Empty))return "Playback settings changed";
+            if(keepTrading!=ContinueEvaluation || studyId!=(AnnualReplayId??string.Empty) ||
+               (studyId.Length>0 && studyStart!=FirstPairedSession))return "Playback settings changed";
             if((HistoricalPair || keepTrading || studyId.Length>0) && route!=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.Playback101)
                 return "Historical pairs and study settings require Playback101";
             if(studyId.Length>0 && !keepTrading)return "Annual replay requires Continue after qualification";
@@ -380,8 +396,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             if(State==State.SetDefaults){
                 Name="NinjexSwingVwapPortfolio"+(HistoricalPair?Expiry.Replace("-",""):"");
                 AnnualReplayId=string.Empty;
+                FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=false;
-                Description="EL-08A.1 | V6 Control | "+Expiry+" | 5 min | Simulation only. Prop preflight never trades.";
+                Description="EL-08A.2 | V6 Control | "+Expiry+" | 5 min | Simulation only. Prop preflight never trades.";
                 Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research;
                 Phase=global::Ninjex.EdgeLab.Deployment.AccountPhase.Evaluation;
@@ -421,6 +438,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 route=Mode;
                 keepTrading=ContinueEvaluation;
                 studyId=AnnualReplayId??string.Empty;
+                studyStart=FirstPairedSession;
                 policy=new global::Ninjex.EdgeLab.Deployment.SessionPolicy(Profile,Phase);
                 boundAccount=Account;
                 boundConnection=Account==null?null:Account.Connection;
@@ -432,7 +450,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(problem==null && !Flat())problem="MNQ position or working orders at startup";
                 if(problem==null && studyId.Length>0){
                     try{
-                        annual=new global::Ninjex.EdgeLab.Deployment.AnnualPlayback(dir,studyId,policy.Plan,Expiry);
+                        annual=new global::Ninjex.EdgeLab.Deployment.AnnualPlayback(dir,studyId,policy.Plan,Expiry,studyStart);
                         net=annual.Net;bestClose=annual.HighClose;bestDay=annual.HighDay;qualified=annual.Passed;
                         Print(Name+" | Annual "+studyId+" | next "+annual.Next.ToString("yyyy-MM-dd",inv)+
                             " | net "+net+" | remaining "+Room());
@@ -440,10 +458,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 armed=problem==null;
                 Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+policy.Funded+" seconds="+WaitSeconds+
-                    " EL-08A.1 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
-                    (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified)+
+                    " EL-08A.2 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
+                    (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified+" first="+studyStart)+
                     (armed?"":" reason="+problem));
-                Print(Name+" EL-08A.1 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+                Print(Name+" EL-08A.2 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
             }else if(State==State.Terminated){
                 armed=false;
                 if(annual!=null){annual.Dispose();annual=null;}
