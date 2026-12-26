@@ -271,9 +271,108 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             Console.WriteLine("PASS: EL-08A simulation permissions, prop preflight, profiles, phases, risk and consistency");
         }
+        static NinjexSwingVwapPortfolio Segment(string expiry,string id,Action<NinjexSwingVwapPortfolio> edit=null){
+            Connection.PlaybackConnection=new Connection();
+            NinjexSwingVwapPortfolio a;
+            switch(expiry){
+                case "03-26":a=new NinjexSwingVwapPortfolio0326();break;
+                case "06-26":a=new NinjexSwingVwapPortfolio0626();break;
+                case "09-26":a=new NinjexSwingVwapPortfolio0926();break;
+                case "12-26":a=new NinjexSwingVwapPortfolio1226();break;
+                default:a=new NinjexSwingVwapPortfolio();break;
+            }
+            a.CurrentBars=new int[]{99,99};
+            a.Change(State.SetDefaults);
+            Check(!a.ContinueEvaluation && a.AnnualReplayId=="","Unexpected annual defaults");
+            a.Instrument=a.BarsArray[0].Instrument;
+            a.Instrument.FullName="MNQ "+expiry;
+            a.Mode=ExecutionRoute.Playback101;
+            a.Profile=AccountPlan.LucidFlex50KDaily1200;
+            a.ContinueEvaluation=true;
+            a.AnnualReplayId=id;
+            a.EnablePlaybackOrders=true;
+            if(edit!=null)edit(a);
+            a.Change(State.Configure);
+            Check(a.BarsArray[1].Instrument.FullName=="NQ "+expiry,"Wrong NQ expiry");
+            a.Change(State.DataLoaded);
+            a.Change(State.Realtime);
+            return a;
+        }
+        static void PairedDay(NinjexSwingVwapPortfolio a,DateTime date){
+            DateTime at=date.AddHours(7);
+            for(int m=0;m<540;m++){
+                int price=m==140?100100:m==150?100050:m==154?100020:100000;
+                a.Tick(1,at.AddMinutes(m),price);
+                a.Tick(0,at.AddMinutes(m),100000);
+                if(m==160){
+                    a.Tick(1,at.AddMinutes(m).AddSeconds(10),100000);
+                    a.Tick(0,at.AddMinutes(m).AddSeconds(10),100000);
+                }
+            }
+            a.Tick(0,at.AddHours(9),100000);
+            a.Tick(0,at.AddHours(9).AddSeconds(1),100000);
+        }
+        static int Occurrences(string s,string tag){return s.Split(new[]{tag},StringSplitOptions.None).Length-1;}
+        static void AnnualChecks(){
+            DateTime first=AnnualPlayback.First;
+            var a=Segment("03-26","Missing");
+            a.Tick(1,first.AddHours(7),100000);
+            a.Tick(0,first.AddHours(7).AddMinutes(1),100000);
+            Check(Finish(a).Contains("Missing MNQ minute"),"Missing execution data");
+            a=Segment("03-26","Missing");
+            a.Tick(1,first.AddDays(1).AddHours(7),100000);
+            Check(Finish(a).Contains("Missing session"),"Skipped start");
+            a=Segment("03-26","Missing");
+            a.Tick(1,first.AddHours(7).AddMinutes(1),100000);
+            Check(Finish(a).Contains("Missing NQ minute"),"Missing signal data");
+            Check(Finish(Segment("03-26","../bad")).Contains("Annual playback blocked"),"Invalid run name");
+            Check(Finish(Segment("06-26","Missing")).Contains("needs MNQ 03-26"),"Wrong segment");
+            Check(Finish(Segment("03-26","Missing",s=>s.ContinueEvaluation=false)).Contains("requires Continue"),"Run without continue");
+            Check(Finish(Segment("03-26","",s=>s.Phase=AccountPhase.Funded)).Contains("requires a LucidFlex evaluation"),"Funded continuity");
+            Check(Finish(Segment("03-26","",s=>{s.ContinueEvaluation=false;Sim(s);})).Contains("require Playback101"),"Historical Sim101");
+            Denied(s=>{Sim(s);s.ContinueEvaluation=true;},"require Playback101");
+            Denied(s=>{Preflight(s);s.AnnualReplayId="test";},"cannot be used for preflight");
+            bool mismatch=false;
+            try{Segment("03-26","",s=>s.Instrument.FullName="MNQ 06-26");}
+            catch(InvalidOperationException){mismatch=true;}
+            Check(mismatch,"Mismatched primary chart accepted");
+            a=Segment("03-26","Resume");
+            PairedDay(a,first);
+            Check(Finish(a).Contains(",Checkpoint,Next 2025-12-31"),"First checkpoint");
+            Check(Finish(Segment("03-26","Resume",s=>s.Profile=AccountPlan.LucidFlex50KNoDailyLimit))
+                .Contains("profile or date mismatch"),"Plan changed");
+            a=Segment("03-26","Resume");
+            PairedDay(a,first);
+            Check(a.orders==0,"Duplicated warmup orders");
+            PairedDay(a,first.AddDays(1));
+            string resumed=Finish(a);
+            Check(a.orders==1 && resumed.Contains(",32,32,2000") && resumed.Contains("Next 2026-01-02"),resumed);
+            string root=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E","Annual");
+            File.WriteAllText(Path.Combine(root,"run-Resume","20251231.state"),"broken");
+            Check(Finish(Segment("03-26","Resume")).Contains("Annual playback blocked"),"Corrupt history");
+            int total=0,qualifiedCount=0;
+            string[] pairs={"03-26","06-26","09-26","12-26","03-27"};
+            int[] sessions={51,63,62,63,8};
+            for(int k=0;k<pairs.Length;k++){
+                a=Segment(pairs[k],"FullYear");
+                for(DateTime date=first;date<=AnnualPlayback.Last;date=date.AddDays(1)){
+                    if(AnnualPlayback.Contract(date)==pairs[k])PairedDay(a,date);
+                }
+                string log=Finish(a);
+                Check(!log.Contains(",Halt,") && Occurrences(log,",Checkpoint,")==sessions[k] &&
+                    Occurrences(log,"Gap=False Minutes=540")==sessions[k] && a.orders==sessions[k],pairs[k]+" "+a.orders);
+                total+=a.orders;
+                qualifiedCount+=Occurrences(log,",Qualified,");
+                Check(log.Contains(","+(16*total)+","+(16*total)+","),"Virtual balance did not carry");
+            }
+            Check(total==247 && qualifiedCount==1,"Qualification must occur once without suppressing later orders");
+            Check(Finish(Segment("03-27","FullYear")).Contains("already completed"),"No rerun under completed ID");
+            Console.WriteLine("PASS: 247 synthetic sessions, five expiry pairs, qualification, recovery, rejected gaps and profile changes");
+        }
         public static void Run(string path){
             NinjaTrader.Core.Globals.UserDataDir=path;
             DeploymentChecks();
+            AnnualChecks();
             var a=Start();
             a.Account.Connection.Status=ConnectionStatus.Disconnected;
             foreach(int i in new[]{0,1}){

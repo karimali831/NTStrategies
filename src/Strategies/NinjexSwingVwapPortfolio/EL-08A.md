@@ -1,11 +1,11 @@
-# EdgeLab EL-08A · Swing VWAP V6 account setup
+# EdgeLab EL-08A.1 · Swing VWAP V6 account setup
 
 This build supports simulated orders only. The order router accepts Playback101 and Sim101. PropPreflight is a read-only check of the selected account when the strategy starts. A successful check does not grant permission to trade.
 
 ## Install and verify
 
 1. Disable the old strategy instance, confirm that positions and orders are clear, and back up the old file outside the NinjaScript source tree. Replace the existing NinjexSwingVwapPortfolio.cs. Install only one copy. Compile in NinjaTrader 8.
-2. Set the platform to Eastern time. Use MNQ 03-27, 5-minute Last bars, CME US Index Futures ETH, On bar close, WaitUntilFlat, strategy order quantity, StopCancelClose and Exit on session close disabled. The script adds NQ 03-27. Both series must be available. Update both expiry references together before rollover.
+2. Set the platform to Eastern time. Use the matching MNQ expiry, 5-minute Last bars, CME US Index Futures ETH, On bar close, WaitUntilFlat, strategy order quantity, StopCancelClose and Exit on session close disabled. Each strategy loads the matching NQ expiry. Both series must be available. The unsuffixed strategy uses 03-27.
 3. Select the routing account in NinjaTrader's native Account field. Select an execution mode under EdgeLab deployment. Old templates default to ObserveOnly if the mode is absent. Check both order permissions every time you load a template.
 4. Enable before 07:00 ET on a full session. Check NinjaScript Output for the selected profile, phase, permission result and log path. Missing NQ minutes and partial starts disable further entries for the day. Monitor simulated positions through the 16:00 ET exit and confirm the account is flat. Exclude shortened sessions.
 5. Use an isolated simulator with no downstream copier. A simulator must never be a source of orders for real accounts during this test.
@@ -29,7 +29,33 @@ All profiles use the same V6 Control signals, 10-second delay and original brack
 
 Both LucidFlex profiles skip an entry if its estimated stop cost reaches either applicable limit. Cost per MNQ uses the stop distance plus two adverse ticks at $0.50 per tick, plus $2 round trip. No bracket is tightened. These checks cannot cap losses through gaps, delayed quotes, rejected orders or slippage. They can change later trade availability, so compare each profile independently in Playback.
 
-The LucidFlex evaluation stops taking entries after a qualifying close of at least $3,000 with the best day at most 40% of net. Funded is a separate manual phase. There is no automatic promotion or payout processing. All equity, best close and daily state start fresh on restart. Only this instance's simulated fills and Last marks count. The strategy cannot determine actual account room or firm eligibility.
+By default the LucidFlex evaluation stops taking entries after a qualifying close of at least $3,000 with the best day at most 40% of net. Funded is a separate manual phase. There is no automatic promotion or payout processing. Independent runs start fresh on restart. Only named annual studies reload the last complete virtual close. Only this instance's simulated fills and Last marks count. The strategy cannot determine actual account room or firm eligibility.
+
+## Annual paired historical playback
+
+The single .cs file includes five strategy choices. Each registers just one fixed secondary NQ series. There is no continuous-contract substitution. Use a separate playback segment for each row. No recompile is needed between rows.
+
+| Strategy | MNQ primary and NQ secondary | First and last full session ET | Sessions |
+| --- | --- | --- | ---: |
+| NinjexSwingVwapPortfolio0326 | 03-26 | 2025-12-30 – 2026-03-13 | 51 |
+| NinjexSwingVwapPortfolio0626 | 06-26 | 2026-03-16 – 2026-06-12 | 63 |
+| NinjexSwingVwapPortfolio0926 | 09-26 | 2026-06-15 – 2026-09-11 | 62 |
+| NinjexSwingVwapPortfolio1226 | 12-26 | 2026-09-14 – 2026-12-11 | 63 |
+| NinjexSwingVwapPortfolio | 03-27 | 2026-12-14 – 2026-12-23 | 5 reference + 3 forward |
+
+The annual calendar uses 244 matched reference dates through 18 December and three additional weekdays, 21–23 December, for forward checks when complete. The reference date list excludes weekends and ten unmatched dates. It does not prove that both feeds contain complete ticks. The historical strategy variants can submit only to Playback101.
+
+1. Load Historical tick data for both contracts, including warm-up bars. Select Historical on the Playback connection. Pause before 07:00 Eastern on the first date, for example 06:45. Check each series has data through the close and just after 16:00. Tick data with real bid and ask stamps is preferred.
+2. Select the row's MNQ chart and strategy. Use Playback101 for both mode and account. Allow Playback101 orders only. Set LucidFlex50KDaily1200, Evaluation, Continue after qualification on and Annual replay ID to a new value such as MNQYear01. Use the same ID and profile throughout. IDs use 1–32 letters, digits, underscores or hyphens. Keep Expected account blank.
+3. In NinjaScript Output verify the next expected date and the simulated order message. Check the first day before accelerating. Look for Candidate, Intent, actual Fill rows, protective stop and target acknowledgement, Checkpoint and Close. Review Skip reasons. A day can legitimately have no trades. An observed qualification is recorded once. Sizing continues under evaluation rules, with both risk checks still active.
+4. At each segment end, wait for the next-contract message and confirm flat. Save the Trades grid and the original V6E2 CSV before resetting playback. Disable the strategy. Change to the next pair and repeat. The native account history and the strategy's virtual balance are separate.
+5. In EdgeLab, select the consecutive V6E2 logs together in NinjaTrader comparison. Use the Trades grid with its corresponding single log for a separate fill cross-check. Keep forward dates distinct. Expect differences when the virtual risk check skips an entry or MNQ and NQ quotes diverge.
+
+### Recovery and independent tests
+
+Named studies keep one immutable checkpoint per flat complete close in NinjexData/EdgeLab/V6E/Annual/run-ID beneath the NinjaTrader user directory. Keep runs on the same installation. Restart before 07:00 on the next required day. Successful restore carries net, best close, best day and qualification. It never restores an open position, orders or an interrupted intraday session. Inspect the simulator, ensure it is flat and preserve the interrupted CSV separately. Repair missing data before retrying. A missing day or minute, wrong contract, conflicting ID, invalid state or profile mismatch must be investigated. Never splice a partial run into a completed series. Use a fresh ID to repeat the study from scratch.
+
+Leave Annual replay ID blank for a standalone contract test with fresh virtual equity. Continue after qualification is available only on Playback101 with a LucidFlex evaluation. Leave it off for the usual stop-at-qualification behaviour. Neither setting enables prop orders.
 
 ## Validation
 
