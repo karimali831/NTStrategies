@@ -1,5 +1,5 @@
-// EdgeLab EL-08A.2. Frozen V6E.2 signals. MNQ 5-minute Last chart.
-// Only Playback101 and Sim101 can send simulated orders. Prop preflight never submits.
+// EdgeLab EL-08B. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// Only Playback101 and Sim101 can send simulated orders. Preflight and account monitoring never submit.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
 using System.Collections.Generic;
@@ -113,7 +113,7 @@ namespace Ninjex.EdgeLab.V6
 }
 namespace Ninjex.EdgeLab.Deployment
 {
-    public enum ExecutionRoute { ObserveOnly, Playback101, Sim101, PropPreflight }
+    public enum ExecutionRoute { ObserveOnly, Playback101, Sim101, PropPreflight, AccountMonitor }
     public enum AccountPlan { V6Research, LucidFlex50KDaily1200, LucidFlex50KNoDailyLimit }
     public enum AccountPhase { Evaluation, Funded }
     public enum ReplayStart { Dec31_2025, Dec30_2025, Jan02_2026 }
@@ -131,7 +131,7 @@ namespace Ninjex.EdgeLab.Deployment
         }
         public SessionPolicy(AccountPlan plan,AccountPhase phase){Plan=plan;Phase=phase;}
 
-        public string BlockReason(double room,double today,int qty,int riskTicks){
+        public string BlockReason(double room,double today,int qty,int riskTicks,bool confirmed=false){
             if(!Valid || qty<1 || qty>(Funded?1:2) || riskTicks<=0 ||
                !(room>0) || double.IsInfinity(room) || double.IsNaN(today) || double.IsInfinity(today))
                 return "Invalid budget or sizing";
@@ -139,13 +139,133 @@ namespace Ninjex.EdgeLab.Deployment
             // MNQ stop plus two adverse ticks and $2 round trip per contract.
             // Reject touches. This cannot bound gaps, latency, or actual slippage.
             double cost=qty*(.50*(riskTicks+2.0)+2);
-            if(cost>=room)return "Projected stop reaches virtual loss floor";
+            if(cost>=room)return confirmed?"Projected stop reaches confirmed loss floor":"Projected stop reaches virtual loss floor";
             if(HasDailyLimit && today-cost<=-DailyLimit)return "Projected stop reaches daily limit";
             return null;
         }
         public bool Qualified(double net,double bestDay){
             return Plan!=AccountPlan.V6Research && !Funded && net>=3000 && bestDay<=.40*net;
         }
+    }
+
+    // Read-only account risk. One exclusive writer per account across charts and expiries.
+    // Broker-confirmed opening balance and MLL are authoritative. An intraday high
+    // (including the strategy's 16:00 exit) is never a closing balance.
+    public sealed class AccountLedger : IDisposable
+    {
+        static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
+        readonly FileStream lease;
+        readonly string path, binding;
+        readonly SessionPolicy policy;
+        public readonly DateTime Session;
+        public readonly decimal Opening, Floor;
+        public decimal Equity {get;private set;}
+        public decimal Low {get;private set;}
+        public decimal Cash {get;private set;}
+        public decimal Room {get{return Equity-Floor;}}
+        public decimal Today {get{return Equity-Opening;}}
+        public string LockReason {
+            get {
+                if(Low<=Floor)return "Loss floor touched";
+                if(policy.HasDailyLimit && Low<=Opening-SessionPolicy.DailyLimit)return "Daily limit touched";
+                return null;
+            }
+        }
+        public static DateTime TradingDate(DateTime et){
+            return et.Hour>=18 ? et.Date.AddDays(1) : et.Date;
+        }
+        static string Digest(string value){
+            using(var sha=System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(value))).Replace("-","");
+        }
+        public static decimal Dollars(double value){
+            if(!(value>0) || double.IsInfinity(value) || value>10000000)
+                throw new InvalidDataException("Missing or invalid USD balance");
+            decimal amount=decimal.Round((decimal)value,2,MidpointRounding.AwayFromZero);
+            if(amount<=0)throw new InvalidDataException("Missing or invalid USD balance");
+            return amount;
+        }
+        static decimal ReadMoney(string s){
+            decimal n=decimal.Parse(s,NumberStyles.AllowDecimalPoint,Inv);
+            if(n<=0 || n>10000000 || decimal.Round(n,2)!=n)throw new InvalidDataException("Invalid account state amount");
+            return n;
+        }
+        static decimal MinimumFloor(decimal opening){return Math.Min(50100m,Math.Max(48000m,opening-2000m));}
+        static void Validate(decimal opening,decimal floor){
+            if(floor<MinimumFloor(opening) || floor>50100m || opening<=floor)
+                throw new InvalidDataException("Check confirmed opening balance and loss floor");
+        }
+        public AccountLedger(string root,string account,string connection,SessionPolicy plan,DateTime session,
+            double opening,double floor,double cash,double equity,bool initialize){
+            if(!plan.Valid || plan.Plan==AccountPlan.V6Research || string.IsNullOrWhiteSpace(account) ||
+                string.IsNullOrWhiteSpace(connection))throw new InvalidDataException("Invalid monitor identity");
+            policy=plan;Session=session.Date;Opening=Dollars(opening);Floor=Dollars(floor);
+            Validate(Opening,Floor);
+            if((decimal)opening!=Opening || (decimal)floor!=Floor)
+                throw new InvalidDataException("Enter exact confirmed USD amounts in cents");
+            Cash=Dollars(cash);Equity=Dollars(equity);
+            if(Cash!=Equity)throw new InvalidDataException("Flat cash and net liquidation disagree");
+            Low=Math.Min(Opening,Equity);
+            string id=Digest(account);
+            binding="EL08B1|"+id+"|"+Digest(connection)+"|"+plan.Plan+"|"+plan.Phase;
+            string folder=Path.Combine(root,"AccountRisk");
+            Directory.CreateDirectory(folder);
+            path=Path.Combine(folder,id+".state");
+            lease=new FileStream(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            try{
+                if(File.Exists(path+".pending"))throw new InvalidDataException("Interrupted save. Reconcile account state");
+                if(!File.Exists(path)){
+                    if(!initialize || lease.Length!=0)throw new InvalidDataException("Missing state. Verify account before first initialization");
+                    if(Cash!=Opening)throw new InvalidDataException("Initialize before activity with confirmed opening cash");
+                    lease.WriteByte(1);lease.Flush(true);
+                }else{
+                    string[] row=File.ReadAllText(path).Split('|');
+                    if(row.Length!=12 || string.Join("|",row,0,5)!=binding ||
+                        Digest(string.Join("|",row,0,11))!=row[11])
+                        throw new InvalidDataException("Damaged state or connection, profile or phase mismatch");
+                    DateTime previous=DateTime.ParseExact(row[5],"yyyyMMdd",Inv);
+                    decimal priorOpen=ReadMoney(row[6]),priorFloor=ReadMoney(row[7]);
+                    decimal priorCash=ReadMoney(row[8]),priorEquity=ReadMoney(row[9]),priorLow=ReadMoney(row[10]);
+                    Validate(priorOpen,priorFloor);
+                    if(priorLow>Math.Min(priorOpen,priorEquity) || previous>Session || Floor<priorFloor)
+                        throw new InvalidDataException("Inconsistent history, earlier date or lower floor");
+                    if(priorLow<=priorFloor)throw new InvalidDataException("Loss floor touched. Verify account with provider");
+                    if(previous==Session){
+                        if(Opening!=priorOpen || Floor!=priorFloor || Cash!=priorCash || Equity!=priorEquity)
+                            throw new InvalidDataException("Same-session balance or limits changed offline. Reconcile before continuing");
+                        Low=priorLow;
+                    }else if(Cash!=Opening)
+                        throw new InvalidDataException("New session requires confirmed opening cash before activity");
+                }
+                Save();
+            }catch{Dispose();throw;}
+        }
+        void Save(){
+            string line=string.Format(Inv,"{0}|{1:yyyyMMdd}|{2:F2}|{3:F2}|{4:F2}|{5:F2}|{6:F2}",
+                binding,Session,Opening,Floor,Cash,Equity,Low);
+            byte[] bytes=System.Text.Encoding.UTF8.GetBytes(line+"|"+Digest(line));
+            string temp=path+".pending";
+            using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                f.Write(bytes,0,bytes.Length);f.Flush(true);
+            }
+            if(File.Exists(path))File.Replace(temp,path,null);
+            else File.Move(temp,path);
+        }
+        public bool Sample(double cash,double equity){
+            decimal c=Dollars(cash),e=Dollars(equity);
+            if(c==Cash && e==Equity)return false;
+            decimal oldLow=Low,oldCash=Cash;
+            Cash=c;Equity=e;Low=Math.Min(Low,e);
+            // Persist every new low and settled balance. Never do file I/O per market tick.
+            if(Low<oldLow || Cash!=oldCash || Cash==Equity)Save();
+            return true;
+        }
+        public string Summary(){
+            return string.Format(Inv,"cash={0:F2} equity={1:F2} opening={2:F2} floor={3:F2} room={4:F2} today={5:F2} low={6:F2} dailyRoom={7} status={8}",
+                Cash,Equity,Opening,Floor,Room,Today,Low,
+                policy.HasDailyLimit?(SessionPolicy.DailyLimit+Today).ToString("F2",Inv):"off",LockReason??"observing");
+        }
+        public void Dispose(){lease.Dispose();}
     }
 
     // A linked study advances only on a verified, flat, complete trading day.
@@ -294,7 +414,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         public global::Ninjex.EdgeLab.Deployment.AccountPhase Phase {get;set;}
 
         [NinjaScriptProperty]
-        [Display(Name="Expected account (prop check only)", GroupName="EdgeLab deployment", Order=4)]
+        [Display(Name="Expected account (preflight or monitor)", GroupName="EdgeLab deployment", Order=4)]
         public string ExpectedAccount {get;set;}
 
         [NinjaScriptProperty]
@@ -316,6 +436,123 @@ namespace NinjaTrader.NinjaScript.Strategies
         [NinjaScriptProperty]
         [Display(Name="First paired session", GroupName="Playback101 study", Order=3)]
         public global::Ninjex.EdgeLab.Deployment.ReplayStart FirstPairedSession {get;set;}
+
+        [NinjaScriptProperty]
+        [Display(Name="Confirmed trading date ET (YYYYMMDD)", GroupName="Read-only account monitor", Order=1)]
+        public int ConfirmedDate {get;set;}
+        [NinjaScriptProperty]
+        [Display(Name="Confirmed session opening USD", GroupName="Read-only account monitor", Order=2)]
+        public double ConfirmedOpening {get;set;}
+        [NinjaScriptProperty]
+        [Display(Name="Confirmed loss floor USD", GroupName="Read-only account monitor", Order=3)]
+        public double ConfirmedFloor {get;set;}
+        [NinjaScriptProperty]
+        [Display(Name="Initialize new account history", GroupName="Read-only account monitor", Order=4)]
+        public bool InitializeHistory {get;set;}
+
+        readonly object monitorSync=new object();
+        global::Ninjex.EdgeLab.Deployment.AccountLedger ledger;
+        string monitorAccount,monitorConnection;
+        DateTime nextPoll;
+        bool monitoring {get{return route==global::Ninjex.EdgeLab.Deployment.ExecutionRoute.AccountMonitor;}}
+        internal virtual DateTime EasternNow(){
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo);
+        }
+        string MonitorProblem(DateTime now){
+            if(Mode!=route || HistoricalPair || ContinueEvaluation || !string.IsNullOrEmpty(AnnualReplayId) ||
+                EnablePlaybackOrders || EnableSimOrders)return "Use current pair, no study and both permissions off";
+            if(!policy.Valid || policy.Plan!=Profile || policy.Phase!=Phase ||
+                Profile==global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research)return "Check LucidFlex profile and phase";
+            if(Account==null || !object.ReferenceEquals(Account,boundAccount) || string.IsNullOrWhiteSpace(monitorAccount) ||
+                Account.Name!=monitorAccount || ExpectedAccount!=monitorAccount || Account.Name=="Playback101")
+                return "Expected account mismatch";
+            if(Account.Denomination!=Currency.UsDollar)return "Requires USD account";
+            var playback=NinjaTrader.Cbi.Connection.PlaybackConnection;
+            if(boundConnection==null || !object.ReferenceEquals(Account.Connection,boundConnection) ||
+                boundConnection.Status!=ConnectionStatus.Connected || boundConnection.Options==null ||
+                string.IsNullOrWhiteSpace(monitorConnection) || boundConnection.Options.Name!=monitorConnection ||
+                monitorConnection=="Playback" || monitorConnection=="Playback Connection" ||
+                object.ReferenceEquals(playback,boundConnection) || (playback!=null && playback.Status==ConnectionStatus.Connected))
+                return "Disconnect Playback and verify account connection";
+            DateTime date=global::Ninjex.EdgeLab.Deployment.AccountLedger.TradingDate(now);
+            if(date.DayOfWeek==DayOfWeek.Saturday || date.DayOfWeek==DayOfWeek.Sunday ||
+                ConfirmedDate!=date.Year*10000+date.Month*100+date.Day ||
+                (ledger!=null && (ledger.Session!=date || (decimal)ConfirmedOpening!=ledger.Opening || (decimal)ConfirmedFloor!=ledger.Floor)))
+                return "Confirm current trading date, opening balance and floor";
+            return PlatformProblem();
+        }
+        bool AccountFlat(){
+            lock(boundAccount.Positions)foreach(var p in boundAccount.Positions)
+                if(p==null || p.MarketPosition!=MarketPosition.Flat || p.Quantity!=0)return false;
+            lock(boundAccount.Orders)foreach(var o in boundAccount.Orders)
+                if(o==null || (o.OrderState!=OrderState.Filled && o.OrderState!=OrderState.Cancelled &&
+                    o.OrderState!=OrderState.Rejected))return false;
+            return Flat();
+        }
+        void StopMonitor(string reason){
+            halted=true;pending=null;
+            try{Log(EasternNow(),"MonitorBlocked",reason);}catch(Exception){}
+            Print(Name+" | EL-08B MONITOR BLOCKED | "+reason+" | NO ORDERS");
+        }
+        void StartMonitor(string dir){
+            lock(monitorSync){
+                armed=false;
+                try{
+                    monitorAccount=ExpectedAccount;
+                    monitorConnection=boundConnection==null || boundConnection.Options==null?null:boundConnection.Options.Name;
+                    DateTime now=EasternNow();
+                    string issue=MonitorProblem(now);
+                    if(issue!=null){StopMonitor(issue);return;}
+                    if(!AccountFlat()){StopMonitor("Account has exposure or working orders");return;}
+                    ledger=new global::Ninjex.EdgeLab.Deployment.AccountLedger(dir,monitorAccount,monitorConnection,policy,
+                        global::Ninjex.EdgeLab.Deployment.AccountLedger.TradingDate(now),ConfirmedOpening,ConfirmedFloor,
+                        boundAccount.Get(AccountItem.CashValue,Currency.UsDollar),
+                        boundAccount.Get(AccountItem.NetLiquidation,Currency.UsDollar),InitializeHistory);
+                    string status=policy.Plan+" "+policy.Phase+" "+ledger.Summary();
+                    Log(now,"MonitorStart",status);
+                    Print(Name+" | EL-08B READ ONLY | "+status+" | NO ORDERS");
+                }catch(Exception ex){StopMonitor(ex.Message);}
+            }
+        }
+        // Sample the selected account even outside the signal window. The event value
+        // preserves transient equity lows which may no longer be observable via Get().
+        void SampleAccount(DateTime now,AccountItem? item,double value){
+            string issue=MonitorProblem(now);
+            if(issue!=null){StopMonitor(issue);return;}
+            double cash=item==AccountItem.CashValue?value:boundAccount.Get(AccountItem.CashValue,Currency.UsDollar);
+            double equity=item==AccountItem.NetLiquidation?value:boundAccount.Get(AccountItem.NetLiquidation,Currency.UsDollar);
+            string before=ledger.LockReason;
+            if(!ledger.Sample(cash,equity))return;
+            Log(now,"Account",ledger.Summary());
+            if(before!=ledger.LockReason || cash==equity)Print(Name+" | READ ONLY | "+ledger.Summary());
+        }
+        protected override void OnAccountItemUpdate(Account account,AccountItem accountItem,double value){
+            if(!monitoring || (accountItem!=AccountItem.NetLiquidation && accountItem!=AccountItem.CashValue))return;
+            lock(monitorSync){
+                if(State!=State.Realtime || halted || ledger==null || !object.ReferenceEquals(account,boundAccount))return;
+                try{SampleAccount(EasternNow(),accountItem,value);}catch(Exception ex){StopMonitor(ex.Message);}
+            }
+        }
+        protected override void OnConnectionStatusUpdate(ConnectionStatusEventArgs update){
+            if(!monitoring || !object.ReferenceEquals(update.Connection,boundConnection))return;
+            lock(monitorSync){
+                if(State==State.Realtime && !halted && ledger!=null &&
+                    (update.Status!=ConnectionStatus.Connected || update.PriceStatus!=ConnectionStatus.Connected))
+                    StopMonitor("Connection interrupted. Verify broker balances and restart while flat");
+            }
+        }
+        void PreviewAccount(DateTime t,string key,int risk,int target,int side){
+            DateTime now=EasternNow();
+            SampleAccount(now,null,0);
+            if(halted)return;
+            string problem=ledger.LockReason;
+            if(t.Date!=ledger.Session || Math.Abs((t-now).TotalSeconds)>5)problem="Stale market time";
+            else if(!AccountFlat() || ledger.Cash!=ledger.Equity)problem="Account exposure, orders or unsettled balance";
+            int qty=Rules.Size(Policy,policy.Funded,(double)ledger.Room,(double)ledger.Today,.5*(risk+2)+2);
+            problem=problem??policy.BlockReason((double)ledger.Room,(double)ledger.Today,qty,risk,true);
+            Log(t,problem==null?"AccountPreview":"AccountSkip",key+" qty="+qty+" riskTicks="+risk+" targetTicks="+target+
+                " side="+side+" "+(problem??"NO ORDERS")+" "+ledger.Summary());
+        }
 
         // The native strategy Account selector is the sole routing authority.
         // A string is never resolved into an account or used to redirect an order.
@@ -357,6 +594,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                         return "Disconnect Playback before Sim101";
                     if(connection.Status!=ConnectionStatus.Connected)return "Sim101 connection is not connected";
                     break;
+                case global::Ninjex.EdgeLab.Deployment.ExecutionRoute.AccountMonitor:
+                    return "Read-only account monitor";
                 case global::Ninjex.EdgeLab.Deployment.ExecutionRoute.PropPreflight:
                     return "Prop preflight cannot submit orders";
                 default:return "Unknown execution mode";
@@ -398,7 +637,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 AnnualReplayId=string.Empty;
                 FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=false;
-                Description="EL-08A.2 | V6 Control | "+Expiry+" | 5 min | Simulation only. Prop preflight never trades.";
+                Description="EL-08B | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
                 Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research;
                 Phase=global::Ninjex.EdgeLab.Deployment.AccountPhase.Evaluation;
@@ -432,16 +671,20 @@ namespace NinjaTrader.NinjaScript.Strategies
             }else if(State==State.Realtime){
                 string dir=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
                 Directory.CreateDirectory(dir);
-                string path=Path.Combine(dir,"V6E2-"+Expiry+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".csv");
-                writer=new StreamWriter(path,false);writer.AutoFlush=true;
-                writer.WriteLine("TimeET,Event,Detail,Net,BestClose,RemainingAtFlat");
                 route=Mode;
+                string path=Path.Combine(dir,(monitoring?"Monitor-":"V6E2-")+Expiry+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".csv");
+                writer=new StreamWriter(path,false);writer.AutoFlush=true;
+                writer.WriteLine(monitoring?"TimeET,Event,Detail":"TimeET,Event,Detail,Net,BestClose,RemainingAtFlat");
                 keepTrading=ContinueEvaluation;
                 studyId=AnnualReplayId??string.Empty;
                 studyStart=FirstPairedSession;
                 policy=new global::Ninjex.EdgeLab.Deployment.SessionPolicy(Profile,Phase);
                 boundAccount=Account;
                 boundConnection=Account==null?null:Account.Connection;
+                if(monitoring){
+                    Print(Name+" | EL-08B monitor log | "+path);
+                    StartMonitor(dir);return;
+                }
                 string problem=GateProblem();
                 if(route==global::Ninjex.EdgeLab.Deployment.ExecutionRoute.PropPreflight){
                     string issue=Preflight();
@@ -458,12 +701,19 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 armed=problem==null;
                 Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+policy.Funded+" seconds="+WaitSeconds+
-                    " EL-08A.2 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
+                    " EL-08B mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
                     (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified+" first="+studyStart)+
                     (armed?"":" reason="+problem));
-                Print(Name+" EL-08A.2 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+                Print(Name+" EL-08B | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
             }else if(State==State.Terminated){
                 armed=false;
+                if(monitoring){
+                    lock(monitorSync){
+                        if(ledger!=null){ledger.Dispose();ledger=null;}
+                        if(writer!=null){writer.Dispose();writer=null;}
+                    }
+                    return;
+                }
                 if(annual!=null){annual.Dispose();annual=null;}
                 if(writer!=null){
                     Log(lastMNQ,"Terminated","Open="+open+" pending="+requested+" dayClosed="+closedDay);
@@ -473,6 +723,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         double Room(){return net-Rules.Floor(bestClose);}
         void Log(DateTime time,string evt,string detail){
+            if(monitoring){
+                if(writer!=null)writer.WriteLine(string.Format(inv,"{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2}",time,evt,detail.Replace(',',' ').Replace('\n',' ').Replace('\r',' ')));
+                return;
+            }
             if(writer!=null)writer.WriteLine(string.Format(inv,"{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2},{3},{4},{5}",time,evt,detail.Replace(',',' ').Replace('\n',' ').Replace('\r',' '),net,bestClose,Room()));
         }
         void Fault(DateTime time,string why){
@@ -513,6 +767,17 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
 
         protected override void OnMarketData(MarketDataEventArgs update){
+            if(!monitoring){ProcessMarketData(update);return;}
+            lock(monitorSync){
+                if(State!=State.Realtime || halted || ledger==null || update.MarketDataType!=MarketDataType.Last)return;
+                try{
+                    DateTime now=EasternNow();
+                    if(now>=nextPoll){SampleAccount(now,null,0);nextPoll=now.AddSeconds(1);}
+                    if(!halted && update.Time.Date==ledger.Session)ProcessMarketData(update);
+                }catch(Exception ex){StopMonitor(ex.Message);}
+            }
+        }
+        void ProcessMarketData(MarketDataEventArgs update){
             if(update.MarketDataType!=MarketDataType.Last || State!=State.Realtime ||
                 halted || writer==null || update.Instrument==null)return;
             int series;
@@ -660,6 +925,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 int priceTicks=(int)Math.Round((q>0?ask:bid)*4);
                 int risk=Rules.Risk(next.Key,q,priceTicks,next.Swing);
                 int target=Rules.Target(next.Key,risk);
+                if(monitoring){PreviewAccount(t,next.Key,risk,target,q);return;}
                 int qty=Rules.Size(Policy,policy.Funded,Room(),net-starting,.5*(risk+2)+2);
                 string blocked=qualified && !keepTrading?"Evaluation completed":policy.BlockReason(Room(),net-starting,qty,risk);
                 if(blocked!=null){
