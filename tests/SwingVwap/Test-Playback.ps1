@@ -74,6 +74,7 @@ namespace NinjaTrader.NinjaScript
 }
 namespace NinjaTrader.NinjaScript.Strategies
 {
+    using global::Ninjex.EdgeLab.Deployment;
     public class Strategy
     {
         public string Name, Description;
@@ -125,7 +126,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected virtual void OnExecutionUpdate(Execution a,string b,double c,int d,MarketPosition e,string f,DateTime g) {}
         protected void AddDataSeries(string name,BarsPeriodType type,int minutes) {BarsArray[1].Instrument.FullName=name;}
         protected void Print(string s) { Output.Add(s); }
-        protected double GetCurrentBid(int i) { return 25000; }
+        public double bid=25000;
+        protected double GetCurrentBid(int i) { return bid; }
         protected double GetCurrentAsk(int i) { return 25000.25; }
         protected void CloseStrategy(string why) { Output.Add("CloseStrategy "+why); }
         public void Change(State state){State=state;OnStateChange();}
@@ -149,6 +151,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Change(State.Configure);
             a.Change(State.DataLoaded);
             a.EnablePlaybackOrders=enable;
+            a.Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.Playback101;
             a.Account.Name=account;
             a.Change(State.Realtime);
             return a;
@@ -172,8 +175,105 @@ namespace NinjaTrader.NinjaScript.Strategies
                 a.Tick(0,now,100000);
             }
         }
+        static NinjexSwingVwapPortfolio Configure(Action<NinjexSwingVwapPortfolio> set){
+            Connection.PlaybackConnection=null;
+            var a=new NinjexSwingVwapPortfolio();
+            a.CurrentBars=new int[]{99,99};
+            a.Change(State.SetDefaults);
+            Check(a.Mode==ExecutionRoute.ObserveOnly && !a.EnablePlaybackOrders && !a.EnableSimOrders,"Unsafe defaults");
+            a.Account.Name="Sim101";
+            a.Account.Connection=new Connection();
+            a.Account.Connection.Options.Name="Test";
+            set(a);
+            a.Change(State.Configure);
+            a.Change(State.DataLoaded);
+            a.Change(State.Realtime);
+            return a;
+        }
+        static void Sim(NinjexSwingVwapPortfolio a){
+            a.Mode=ExecutionRoute.Sim101;
+            a.Profile=AccountPlan.LucidFlex50KDaily1200;
+            a.EnableSimOrders=true;
+        }
+        static void Preflight(NinjexSwingVwapPortfolio a){
+            a.Mode=ExecutionRoute.PropPreflight;
+            a.Account.Name="Test-Prop-82";
+            a.ExpectedAccount=a.Account.Name;
+            a.Profile=AccountPlan.LucidFlex50KDaily1200;
+        }
+        static string Trigger(NinjexSwingVwapPortfolio a,Action<NinjexSwingVwapPortfolio> change=null){
+            SetupH(a);
+            var due=start.AddMinutes(160).AddSeconds(10);
+            a.Tick(1,due,100000);
+            if(change!=null)change(a);
+            a.Tick(0,due,100000);
+            return Finish(a);
+        }
+        static void Denied(Action<NinjexSwingVwapPortfolio> setup,string reason,
+            Action<NinjexSwingVwapPortfolio> change=null){
+            var a=Configure(setup);
+            string log=Trigger(a,change);
+            Check(a.orders==0 && a.stop==0 && a.target==0 && !log.Contains(",Intent,") && log.Contains(reason) &&
+                !a.Output.Exists(s=>s.Contains("CloseStrategy")),reason+" expected, got "+log);
+        }
+        static void DeploymentChecks(){
+            var plan=new SessionPolicy(AccountPlan.LucidFlex50KDaily1200,AccountPhase.Evaluation);
+            var noDaily=new SessionPolicy(AccountPlan.LucidFlex50KNoDailyLimit,AccountPhase.Evaluation);
+            var frozen=new SessionPolicy(AccountPlan.V6Research,AccountPhase.Evaluation);
+            Check(plan.BlockReason(2000,0,2,822)==null,"June 17 first stop fits");
+            Check(plan.BlockReason(1173,-827,2,518)!=null && noDaily.BlockReason(1173,-827,2,518)==null,
+                "June 17 second stop would exceed the daily budget");
+            Check(plan.BlockReason(2000,0,2,1194)!=null && plan.BlockReason(2000,0,2,1193)==null,"Exact daily touch");
+            Check(noDaily.BlockReason(86,0,2,80)!=null && frozen.BlockReason(86,0,2,80)==null,"Loss floor guard");
+            Check(plan.BlockReason(2000,double.NaN,1,80)!=null && plan.BlockReason(2000,0,3,80)!=null,"Invalid risk");
+            Check(plan.Qualified(3000,1200) && !plan.Qualified(3000,1201) && !plan.Qualified(2999,700) &&
+                !frozen.Qualified(3000,1000),"Evaluation threshold");
+            Denied(a=>{}, "Observe only");
+            Denied(a=>{Sim(a);a.EnableSimOrders=false;}, "Allow Sim101 orders is off");
+            Denied(a=>{Sim(a);a.EnablePlaybackOrders=true;}, "Conflicting order permissions");
+            Denied(a=>{Sim(a);a.Account.Name="Sim101-Live";}, "Requires Sim101 account");
+            Denied(a=>{Sim(a);a.Account=null;}, "Account missing");
+            Denied(a=>{Sim(a);a.Profile=AccountPlan.V6Research;}, "Select a simulation account profile");
+            Denied(a=>{Sim(a);a.Mode=(ExecutionRoute)99;}, "Unknown execution mode");
+            Denied(a=>{Sim(a);a.Phase=(AccountPhase)99;}, "Invalid account profile");
+            Denied(a=>{Sim(a);Connection.PlaybackConnection=new Connection();}, "Disconnect Playback");
+            Denied(a=>{Sim(a);a.Account.Connection.Status=ConnectionStatus.Disconnected;}, "not connected");
+            Denied(a=>{Sim(a);a.PositionAccount.MarketPosition=MarketPosition.Long;}, "working orders at startup");
+            Denied(a=>{Sim(a);a.Account.Orders.Add(new Order{Instrument=a.Instrument,OrderState=OrderState.Working});},
+                "working orders at startup");
+            Denied(Preflight,"account checks passed");
+            Denied(a=>{Sim(a);a.bid=24700;},"Projected stop reaches daily limit");
+            Denied(a=>{Sim(a);a.bid=24500;},"Projected stop reaches virtual loss floor");
+            Denied(a=>{Sim(a);a.Account.Connection.Options.Name="Playback";},"Disconnect Playback");
+            var wide=Configure(a=>{Sim(a);a.Profile=AccountPlan.LucidFlex50KNoDailyLimit;a.bid=24700;});
+            string wideLog=Trigger(wide);
+            Check(wide.orders==1 && wideLog.Contains(",Intent,H qty=2"),wideLog);
+            var marked=Configure(Sim);
+            SetupH(marked);
+            DateTime due=start.AddMinutes(160).AddSeconds(10);
+            marked.Tick(1,due,100000);
+            marked.Tick(0,due,100000);
+            marked.Tick(0,due.AddSeconds(1),101196);
+            string markedLog=Finish(marked);
+            Check(markedLog.Contains("Virtual daily limit touched") && marked.Output.Contains("CloseStrategy EL6Fault"),markedLog);
+            Denied(a=>{Preflight(a);a.ExpectedAccount="test-prop-82";},"Expected account mismatch");
+            Denied(a=>{Preflight(a);a.EnableSimOrders=true;},"Switch both order permissions off");
+            Denied(Sim,"Account missing or changed",a=>a.Account=new Account{Name="Sim101",Connection=a.Account.Connection});
+            Denied(Sim,"connection missing or changed",a=>a.Account.Connection=new Connection());
+            Denied(Sim,"settings changed",a=>a.Profile=AccountPlan.LucidFlex50KNoDailyLimit);
+            Denied(Sim,"Allow Sim101 orders is off",a=>a.EnableSimOrders=false);
+            Denied(Sim,"working orders at entry",a=>a.PositionAccount.MarketPosition=MarketPosition.Short);
+            foreach(var phase in new[]{AccountPhase.Evaluation,AccountPhase.Funded}){
+                var sim=Configure(a=>{Sim(a);a.Phase=phase;});
+                string log=Trigger(sim);
+                Check(sim.orders==1 && sim.Position.Quantity==(phase==AccountPhase.Evaluation?2:1)
+                    && log.Contains("mode=Sim101") && log.Contains("profile=LucidFlex50KDaily1200"),log);
+            }
+            Console.WriteLine("PASS: EL-08A simulation permissions, prop preflight, profiles, phases, risk and consistency");
+        }
         public static void Run(string path){
             NinjaTrader.Core.Globals.UserDataDir=path;
+            DeploymentChecks();
             var a=Start();
             a.Account.Connection.Status=ConnectionStatus.Disconnected;
             foreach(int i in new[]{0,1}){
@@ -243,7 +343,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                     a.Tick(0,start.AddHours(9),100000);
                 }
                 log=Finish(a);
-                Check(log.Contains(",Intent,H qty=2") && a.orders==((mode=="normal" || mode=="exposed")?1:0),mode+log);
+                bool submit=mode=="normal" || mode=="exposed";
+                Check(log.Contains(",Intent,H qty=2")==submit && a.orders==(submit?1:0),mode+log);
+                if(mode=="disabled" || mode=="wrong account")Check(log.Contains(",Preview,H qty=2"),log);
                 if(mode=="normal")Check(a.entry==null && log.Contains("EL6Time") && log.Contains("Gap=False") && !log.Contains(",Halt,"),log);
                 if(mode=="disconnected")Check(log.Contains("Entry blocked - Playback status=Disconnected"),log);
                 if(mode=="changed account")Check(log.Contains("Entry blocked - Requires Playback101"),log);
