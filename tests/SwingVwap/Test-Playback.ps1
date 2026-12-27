@@ -51,6 +51,7 @@ namespace NinjaTrader.Cbi
         public double Get(AccountItem item,Currency c){return item==AccountItem.CashValue?cash:equity;}
         public string Name = "Playback101";
         public Connection Connection = NinjaTrader.Cbi.Connection.PlaybackConnection;
+        public List<Execution> Executions=new List<Execution>();
         public List<Order> Orders = new List<Order>();
     }
     public class Position { public MarketPosition MarketPosition; public int Quantity; }
@@ -68,7 +69,10 @@ namespace NinjaTrader.Cbi
         public OrderState OrderState;
         public Instrument Instrument;
     }
-    public class Execution { public Order Order; }
+    public class Execution {
+        public Order Order; public DateTime Time; public string ExecutionId;
+        public Instrument Instrument; public double Price; public int Quantity;
+    }
 }
 namespace NinjaTrader.Data
 {
@@ -138,7 +142,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(Position.Quantity==0)Position.MarketPosition=MarketPosition.Flat;
             }
             PositionAccount.Quantity=Position.Quantity;PositionAccount.MarketPosition=Position.MarketPosition;
-            OnExecutionUpdate(new Execution{Order=o},id,price,n,Position.MarketPosition,o.OrderId,Times[0][0]);
+            var execution=new Execution{Order=o,ExecutionId=id,Price=price,Quantity=n,Instrument=BarsArray[0].Instrument,Time=Times[0][0]};
+            Account.Executions.Add(execution);
+            OnExecutionUpdate(execution,id,price,n,Position.MarketPosition,o.OrderId,Times[0][0]);
         }
         public void Repeat(Order o,string id,int qty,double price){
             OnExecutionUpdate(new Execution{Order=o},id,price,qty,Position.MarketPosition,o.OrderId,Times[0][0]);
@@ -226,6 +232,13 @@ namespace NinjaTrader.NinjaScript.Strategies
             string log=File.ReadAllText(file);
             File.Delete(file);
             // Synthetic cases are independent except explicit restart tests.
+            if(!keep){
+                string directory=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E","Safety");
+                foreach(string name in new[]{"Sim101.session","Sim101.session.pending","Sim101.lock"}){
+                    string candidate=Path.Combine(directory,name);
+                    if(File.Exists(candidate))try{File.Delete(candidate);}catch(IOException){}
+                }
+            }
             if(!keep)foreach(string marker in Directory.GetFiles(NinjaTrader.Core.Globals.UserDataDir,"*.pending",SearchOption.AllDirectories))
                 if(Path.GetFileName(Path.GetDirectoryName(marker))=="Safety")File.Delete(marker);
             return log;
@@ -244,7 +257,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         static NinjexSwingVwapPortfolio Configure(Action<NinjexSwingVwapPortfolio> set){
             Connection.PlaybackConnection=null;
-            var a=new NinjexSwingVwapPortfolio();
+            var a=new Timed();
             a.CurrentBars=new int[]{99,99};
             a.Change(State.SetDefaults);
             Check(a.Mode==ExecutionRoute.ObserveOnly && !a.EnablePlaybackOrders && !a.EnableSimOrders,"Unsafe defaults");
@@ -443,6 +456,119 @@ namespace NinjaTrader.NinjaScript.Strategies
         static void Pulse(NinjexSwingVwapPortfolio a){
             Check(System.Threading.SpinWait.SpinUntil(()=>a.safety!=null,3000),"No timer callback");
             a.safety(null);
+        }
+        static Account CompletedLoss(int cap,double exit){
+            var a=Configure(x=>{Sim(x);x.SimDailyLossCount=cap;});
+            SetupH(a);Advance(a,0);
+            Check(a.orders==1 && a.Position.Quantity==2,"Original trade missing");
+            a.Notify(a.brackets[0],OrderState.Filled,2,0,25020,2);
+            a.Notify(a.brackets[1],OrderState.Cancelled,2);
+            a.Fill(a.brackets[0],"loss",2,exit);
+            a.entry=null;Advance(a,1);
+            string log=Finish(a,true);
+            Check(log.Contains(",Reconciled,") && !log.Contains(",Halt,"),log);
+            return a.Account;
+        }
+        static void RestartChecks(){
+            // A fresh lower high after the restart should only execute on an unlocked session.
+            foreach(string mode in new[]{"open","losscap","dollar","missing","changed","empty","corrupt","extra","policy","pending"}){
+                int cap=mode=="losscap"?1:0;
+                var account=CompletedLoss(cap,mode=="dollar"?25299:25020);
+                string path=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E","Safety","Sim101.session");
+                if(mode=="missing")File.Delete(path);
+                if(mode=="changed")account.Executions[1].Price+=.25;
+                if(mode=="empty")account.Executions.Clear();
+                if(mode=="corrupt")File.AppendAllText(path,"x");
+                if(mode=="extra")account.Executions.Add(account.Executions[0]);
+                if(mode=="pending")File.WriteAllText(path+".pending","test");
+                var a=Configure(x=>{Sim(x);x.Account=account;x.SimDailyLossCount=mode=="policy"?1:cap;});
+                for(int m=161;m<=200;m++){
+                    int px=m==180?100100:m==190?100050:m==194?100020:100000;
+                    a.Tick(1,start.AddMinutes(m),px);a.Tick(0,start.AddMinutes(m),100000);
+                }
+                var due=start.AddMinutes(200).AddSeconds(10);
+                a.Tick(1,due,100000);a.Tick(0,due,100000);
+                string log=Finish(a);
+                if(mode=="open" || mode=="losscap" || mode=="dollar"){
+                    Check(log.Contains("Recovered,Sim101 trades=1 wins=0 losses=1 today="+(mode=="dollar"?"-1200.00":"-84.00"))
+                        && log.Contains(",Candidate,H ") && !log.Contains(",Halt,"),log);
+                    Check(mode=="open"?a.orders==1 && log.Contains(",Intent,H "):
+                        a.orders==0 && log.Contains("parked=True") && !log.Contains(",Intent,"),mode+log);
+                }else Check(a.orders==0 && log.Contains(",Halt,") && !log.Contains(",Intent,"),mode+log);
+            }
+            // A normal loss still reduces the dollar budget after a clean restart.
+            foreach(int exitPrice in new[]{25280,25290}){
+                // Room under 1000 reduces size to one. The next stop needs 43, against 76 or 36 left.
+                var loss=CompletedLoss(0,exitPrice);
+                var budget=Configure(x=>{Sim(x);x.Account=loss;});
+                for(int m=161;m<=200;m++){
+                    int px=m==180?100100:m==190?100050:m==194?100020:100000;
+                    budget.Tick(1,start.AddMinutes(m),px);budget.Tick(0,start.AddMinutes(m),100000);
+                }
+                budget.Tick(1,start.AddMinutes(200).AddSeconds(10),100000);
+                budget.Tick(0,start.AddMinutes(200).AddSeconds(10),100000);
+                string capLog=Finish(budget);
+                Check(exitPrice==25280 ? budget.orders==1 && capLog.Contains(",Intent,H qty=1") :
+                    budget.orders==0 && capLog.Contains("Projected stop reaches daily limit"),capLog);
+            }
+            var late=Configure(Sim);
+            late.Tick(0,start.AddHours(3),100000);
+            Check(Finish(late).Contains("No Sim101 baseline"),"Unverified fresh session");
+            Console.WriteLine("PASS: Sim101 restart after a loss, independent count and dollar limits, allowed next trade, missing or inconsistent state and fills");
+        }
+        static void GapRecoveryChecks(){
+            DateTime d=AnnualPlayback.First.AddHours(7);
+            Action<NinjexSwingVwapPortfolio> allow=a=>a.AllowStudyGaps=true;
+            var x=Segment("03-26","Gapped",allow);
+            for(int m=0;m<540;m++){
+                // 10:41-43 MNQ and 11:58-59 NQ absent. Rebuild a CMid signal after noon.
+                int px=m==305?100100:m==314?100010:m==315?100150:m==319?100030:m==324?99990:100000;
+                if(m!=298 && m!=299)x.Tick(1,d.AddMinutes(m),px);
+                if(m<221 || m>223)x.Tick(0,d.AddMinutes(m),100000);
+                if(m==325){x.Tick(1,d.AddMinutes(m).AddSeconds(10),100000);x.Tick(0,d.AddMinutes(m).AddSeconds(10),100000);}
+            }
+            x.Tick(0,d.AddHours(9),100000);
+            string log=Finish(x);
+            Check(x.orders==1 && log.Contains(",Intent,CMid") && log.Contains("10:41 count=3") &&
+                log.Contains("11:58 count=2") && log.Contains(",Close,Gap=True Minutes=538") &&
+                log.Contains(",Checkpoint,") && !log.Contains(",Halt,"),log);
+            Check(Finish(Segment("03-26","Gapped")).Contains("Strict mode cannot resume"),"Incomplete label missing");
+            x=Segment("03-26","Gapped",allow);
+            PairedDay(x,d.Date.AddDays(1));
+            log=Finish(x);Check(log.Contains("incompleteDays=1") && log.Contains("Gap=False Minutes=540")
+                && log.Contains("Next 2026-01-02") && !log.Contains(",Halt,"),log);
+            x=Segment("03-26","Oversized",allow);
+            x.Tick(1,d,100000);x.Tick(1,d.AddMinutes(7),100000);
+            log=Finish(x);Check(log.Contains(",Halt,Missing NQ") && !log.Contains(",Checkpoint,"),log);
+            x=Segment("03-26","ExposedGap",allow);
+            for(int m=0;m<=160;m++){
+                int px=m==140?100100:m==150?100050:m==154?100020:100000;
+                x.Tick(1,d.AddMinutes(m),px);x.Tick(0,d.AddMinutes(m),100000);
+            }
+            x.Tick(1,d.AddMinutes(160).AddSeconds(10),100000);x.Tick(0,d.AddMinutes(160).AddSeconds(10),100000);
+            x.Tick(0,d.AddMinutes(162),100000);
+            log=Finish(x);
+            Check(x.orders==1 && log.Contains(",Halt,Missing MNQ") && !log.Contains(",Checkpoint,"),log);
+            foreach(int gap in new[]{130,145,155}){
+                var a=Start();
+                for(int m=0;m<=160;m++){
+                    int px=m==140?100100:m==150?100050:m==154?100020:100000;
+                    if(m!=gap)a.Tick(1,start.AddMinutes(m),px);
+                    a.Tick(0,start.AddMinutes(m),100000);
+                }
+                Advance(a,0);log=Finish(a);
+                Check(a.orders==(gap==130?1:0) && !log.Contains(",Halt,") && log.Contains(",Gap,"),log);
+            }
+            var big=Start();
+            for(int m=0;m<=160;m++){
+                int px=m==140?100100:m==150?100050:m==154?100020:100000;
+                if(m<100 || m>=106)big.Tick(1,start.AddMinutes(m),px);
+                big.Tick(0,start.AddMinutes(m),100000);
+            }
+            Advance(big,0);
+            log=Finish(big);
+            Check(big.orders==0 && log.Contains("budget exceeded") && !log.Contains(",Halt,"),log);
+            Console.WriteLine("PASS: short gaps in both feeds, later CMid, incomplete checkpoint, strict rejection, next day, large gaps and exposed MNQ gap");
         }
         static void ExecutionChecks(){
             var a=InFlight();
@@ -775,6 +901,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             NinjaTrader.Core.Globals.UserDataDir=path;
             DeploymentChecks();
             ExecutionChecks();
+            RestartChecks();
+            GapRecoveryChecks();
             MonitorChecks();
             LedgerChecks(path);
             AnnualChecks();
