@@ -1,4 +1,4 @@
-// EdgeLab EL-08C.6. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// EdgeLab EL-08C.8C. Frozen V6E.2 signals. MNQ 5-minute Last chart.
 // Only Playback101 and Sim101 can send simulated orders. Preflight and account monitoring never submit.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
@@ -123,6 +123,203 @@ namespace Ninjex.EdgeLab.V6
 }
 namespace Ninjex.EdgeLab.Deployment
 {
+    // ELBP1 has exactly one wire representation. Consume the ordered grammar
+    // directly so duplicate keys, coercion and alternate escapes cannot slip
+    // through a permissive JSON deserializer. No external NT assemblies needed.
+    internal sealed class V6Blueprint
+    {
+        internal const string BuiltIn="Built-in V6 Control";
+        internal readonly string Id,Name,Plan,Digest,Models;
+        internal readonly int Revision,StudyId,Delay;
+        readonly Dictionary<string,Bracket> rules=new Dictionary<string,Bracket>(StringComparer.Ordinal);
+        internal string Version {get{return Id+" r"+Revision.ToString(CultureInfo.InvariantCulture);}}
+        internal string Pin {get{return Version+" "+Digest;}}
+        // The property itself persists the complete pin. No reliance on a
+        // converter cache, folder order or a template's original file path.
+        internal string Selection {get{return Version+" | "+Name+" | "+Digest;}}
+        internal string Audit {get{return "ELBP1 "+Pin+" sourceStudy="+StudyId.ToString(CultureInfo.InvariantCulture)+" plan="+Plan+" research";}}
+
+        sealed class Reader
+        {
+            internal int Index;
+            internal readonly string Text;
+            internal Reader(byte[] bytes){
+                if(bytes.Length>8192)throw new InvalidDataException("Blueprint exceeds 8192 bytes");
+                Text=new System.Text.UTF8Encoding(false,true).GetString(bytes);
+            }
+            internal bool Take(string token){
+                if(Text.Length-Index<token.Length || string.CompareOrdinal(Text,Index,token,0,token.Length)!=0)return false;
+                Index+=token.Length;
+                return true;
+            }
+            internal void Expect(string token){
+                if(!Take(token))throw new InvalidDataException("Invalid ELBP1 structure at "+Index);
+            }
+            internal int Number(int min,int max){
+                int start=Index,n=0;
+                while(Index<Text.Length && Text[Index]>='0' && Text[Index]<='9'){
+                    int d=Text[Index++]-'0';
+                    if(n>max/10 || n*10L+d>max)throw new InvalidDataException("ELBP1 integer out of range");
+                    n=n*10+d;
+                }
+                if(Index==start || (Index>start+1 && Text[start]=='0') || n<min)
+                    throw new InvalidDataException("Invalid ELBP1 integer");
+                return n;
+            }
+            internal string Quoted(){
+                Expect("\"");
+                var s=new System.Text.StringBuilder();
+                while(Index<Text.Length){
+                    char c=Text[Index++];
+                    if(c=='"')return s.ToString();
+                    if(c=='\\'){
+                        if(Index==Text.Length || (Text[Index]!='"' && Text[Index]!='\\'))
+                            throw new InvalidDataException("Invalid ELBP1 escape");
+                        c=Text[Index++];
+                    }
+                    s.Append(c);
+                }
+                throw new InvalidDataException("Unterminated ELBP1 string");
+            }
+            internal bool Either(string first,string second){
+                if(Take(first))return true;
+                Expect(second);
+                return false;
+            }
+        }
+        sealed class Bracket
+        {
+            internal readonly bool Enabled,Swing,Reward;
+            internal readonly int Stop,Buffer,Target;
+            internal Bracket(Reader r,string key,bool control){
+                r.Expect("{\"key\":\""+key+"\",\"enabled\":");
+                Enabled=r.Either("true","false");
+                r.Expect(",\"stopMode\":");
+                Swing=r.Either("\"swing\"","\"fixed\"");
+                r.Expect(",\"stopTicks\":");
+                Stop=r.Number(1,10000);
+                r.Expect(",\"bufferTicks\":");
+                Buffer=r.Number(0,Swing?10000:0);
+                r.Expect(",\"targetMode\":");
+                Reward=r.Either("\"r100\"","\"ticks\"");
+                r.Expect(",\"targetValue\":");
+                Target=Reward?r.Number(10,2000):r.Number(1,10000);
+                r.Expect("}");
+                if(control && (!Swing || Stop!=(key=="D"?100:80) || Buffer!=12 ||
+                    !Reward || Target!=(key=="D"?120:150)))throw new InvalidDataException("Control mismatch for "+key);
+            }
+        }
+        internal V6Blueprint(byte[] bytes){
+            var r=new Reader(bytes);
+            r.Expect("{\"blueprint\":");
+            int begin=r.Index;
+            r.Expect("{\"format\":\"ELBP1\",\"engine\":\"swing-vwap-v6/1\",\"status\":\"research\",\"id\":");
+            Id=r.Quoted();
+            if(!System.Text.RegularExpressions.Regex.IsMatch(Id,@"\ABP-[A-Z0-9]{4,32}\z"))
+                throw new InvalidDataException("Invalid blueprint ID");
+            r.Expect(",\"revision\":");
+            Revision=r.Number(1,int.MaxValue);
+            r.Expect(",\"studyId\":");
+            StudyId=r.Number(1,int.MaxValue);
+            r.Expect(",\"name\":");
+            Name=r.Quoted();
+            if(Name.Length<1 || Name.Length>80 || Name!=Name.Trim())throw new InvalidDataException("Invalid blueprint name");
+            for(int i=0;i<Name.Length;i++){
+                var category=CharUnicodeInfo.GetUnicodeCategory(Name,i);
+                if(category==UnicodeCategory.Control || category==UnicodeCategory.Format || category==UnicodeCategory.Surrogate ||
+                   category==UnicodeCategory.LineSeparator || category==UnicodeCategory.ParagraphSeparator)
+                    throw new InvalidDataException("Invalid blueprint name character");
+                if(char.IsHighSurrogate(Name[i]))i++;
+            }
+            r.Expect(",\"plan\":");
+            Plan=r.Either("\"Control\"","\"Custom\"")?"Control":"Custom";
+            r.Expect(",\"delaySeconds\":");
+            Delay=r.Number(5,10);
+            if(Delay!=5 && Delay!=10)throw new InvalidDataException("Unsupported delay");
+            r.Expect(",\"models\":[");
+            Models="|";
+            foreach(string key in new[]{"H","COpen","CMid","D","E"}){
+                if(rules.Count!=0)r.Expect(",");
+                var b=new Bracket(r,key,Plan=="Control");
+                rules.Add(key,b);
+                if(b.Enabled)Models+=key+"|";
+            }
+            if(Models=="|")throw new InvalidDataException("No enabled models");
+            r.Expect("]}");
+            Digest=AccountLedger.Digest(r.Text.Substring(begin,r.Index-begin)).ToLowerInvariant();
+            r.Expect(",\"sha256\":\""+Digest+"\"}\n");
+            if(r.Index!=r.Text.Length)throw new InvalidDataException("Unexpected data after blueprint");
+        }
+        internal int Risk(string key,int side,int price,int pivot){
+            var b=rules[key];
+            return b.Swing?checked((int)Math.Max(b.Stop,side*((long)price-pivot)+b.Buffer)):b.Stop;
+        }
+        internal int Target(string key,int risk){
+            var b=rules[key];
+            return b.Reward?checked((int)(((long)risk*b.Target+99)/100)):b.Target;
+        }
+    }
+
+    internal sealed class BlueprintCatalog
+    {
+        internal static string Folder {get{return Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","Blueprints");}}
+        readonly Dictionary<string,V6Blueprint> versions=new Dictionary<string,V6Blueprint>(StringComparer.Ordinal);
+        internal int Invalid,Conflicts;
+        static V6Blueprint Read(string file){
+            if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Linked blueprint");
+            using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                if(stream.Length>8192)throw new InvalidDataException("Oversize blueprint");
+                using(var reader=new BinaryReader(stream))return new V6Blueprint(reader.ReadBytes(8193));
+            }
+        }
+        internal BlueprintCatalog(){
+            Directory.CreateDirectory(Folder);
+            int count=0;
+            foreach(string file in Directory.EnumerateFiles(Folder,"*.elblueprint",SearchOption.TopDirectoryOnly)){
+                if(!string.Equals(Path.GetExtension(file),".elblueprint",StringComparison.OrdinalIgnoreCase))continue;
+                if(++count>256)throw new InvalidDataException("Keep at most 256 files in "+Folder);
+                V6Blueprint b;
+                try{b=Read(file);}
+                catch(InvalidDataException){Invalid++;continue;}
+                catch(System.Text.DecoderFallbackException){Invalid++;continue;}
+                V6Blueprint prior;
+                if(!versions.TryGetValue(b.Version,out prior))versions.Add(b.Version,b);
+                else if(prior!=null && prior.Digest!=b.Digest){
+                    versions[b.Version]=null;
+                    Conflicts++;
+                }
+            }
+        }
+        internal List<string> Options(){
+            var items=new List<string>();
+            foreach(var b in versions.Values)if(b!=null)items.Add(b.Selection);
+            items.Sort(StringComparer.Ordinal);
+            return items;
+        }
+        internal static V6Blueprint Resolve(string selection){
+            if(selection==V6Blueprint.BuiltIn)return null;
+            var catalog=new BlueprintCatalog();
+            foreach(var b in catalog.versions.Values)if(b!=null && b.Selection==selection)return b;
+            throw new InvalidDataException("Selected blueprint missing, changed, invalid or ambiguous. Invalid files="+
+                catalog.Invalid+", conflicting revisions="+catalog.Conflicts+". Check "+Folder+" and reselect explicitly.");
+        }
+    }
+
+    public sealed class BlueprintConverter : System.ComponentModel.StringConverter
+    {
+        public override bool GetStandardValuesSupported(System.ComponentModel.ITypeDescriptorContext context){return true;}
+        public override bool GetStandardValuesExclusive(System.ComponentModel.ITypeDescriptorContext context){return true;}
+        public override StandardValuesCollection GetStandardValues(System.ComponentModel.ITypeDescriptorContext context){
+            var items=new List<string>{V6Blueprint.BuiltIn};
+            try{items.AddRange(new BlueprintCatalog().Options());}
+            catch(Exception ex){
+                // Keep the property grid usable. Resolve still fails closed at startup.
+                System.Diagnostics.Trace.WriteLine("EdgeLab blueprint directory unavailable: "+ex.Message);
+            }
+            return new StandardValuesCollection(items);
+        }
+    }
+
     public enum ExecutionRoute { ObserveOnly, Playback101, Sim101, PropPreflight, AccountMonitor }
     public enum AccountPlan { V6Research, LucidFlex50KDaily1200, LucidFlex50KNoDailyLimit }
     public enum AccountPhase { Evaluation, Funded }
@@ -465,7 +662,7 @@ namespace Ninjex.EdgeLab.Deployment
         }
         readonly bool allowGaps;
         public int IncompleteDays {get;private set;}
-        public AnnualPlayback(string root,string id,AccountPlan plan,string expiry,ReplayStart start,bool allowGaps=false,bool automatic=false){
+        public AnnualPlayback(string root,string id,AccountPlan plan,string expiry,ReplayStart start,bool allowGaps=false,bool automatic=false,string blueprintPin=""){
             this.allowGaps=allowGaps;
             // Require an explicit boundary. Never infer a later start from missing ticks or files.
             switch(start){
@@ -479,11 +676,29 @@ namespace Ninjex.EdgeLab.Deployment
                 (c>='0' && c<='9') || c=='-' || c=='_'))throw new ArgumentException("Annual ID uses letters, digits, _ or - only");
             // Keep the original December 30 checkpoint format for pre-existing studies.
             profile="EL08A1|"+plan+"|Evaluation|"+(Next==First?"":Next.ToString("yyyyMMdd",inv)+"|");
+            if(blueprintPin.Length>0)profile+="ELBP1|"+blueprintPin+"|";
             folder=Path.Combine(root,"Annual","run-"+id);
             Directory.CreateDirectory(folder);
             lease=new FileStream(Path.Combine(folder,"run.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             try{
                 var files=Directory.GetFiles(folder,"*.state");
+                // Bind even a replay that stops before the first checkpoint.
+                // The existing run lock protects this metadata as well.
+                string pinFile=Path.Combine(folder,"blueprint.pin");
+                string expected=blueprintPin.Length==0?V6Blueprint.BuiltIn:blueprintPin;
+                if(File.Exists(pinFile)){
+                    if(File.ReadAllText(pinFile)!=expected)
+                        throw new InvalidDataException("Blueprint mismatch. Use a new annual replay ID.");
+                }else if(files.Length!=0){
+                    if(blueprintPin.Length!=0)
+                        throw new InvalidDataException("No matching blueprint pin. Use a new annual replay ID.");
+                }else{
+                    using(var pin=new FileStream(pinFile,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                        var bytes=System.Text.Encoding.UTF8.GetBytes(expected);
+                        pin.Write(bytes,0,bytes.Length);
+                        pin.Flush(true);
+                    }
+                }
                 Array.Sort(files,StringComparer.Ordinal);
                 if(files.Length>0 && !string.Equals(files[0],FileFor(Next),StringComparison.Ordinal))
                     throw new InvalidDataException("Check First paired session and annual ID. Initial checkpoint does not match.");
@@ -556,7 +771,26 @@ namespace NinjaTrader.NinjaScript.Strategies
         DateTime checkedDate;
         bool eligibleDate;
 
-        const string Models="|H|COpen|D|E|CMid|";
+        [NinjaScriptProperty]
+        [System.ComponentModel.TypeConverter(typeof(global::Ninjex.EdgeLab.Deployment.BlueprintConverter))]
+        [Display(Name="Blueprint",GroupName="EdgeLab blueprint",Order=1,
+            Description="Local research files for Playback101 or Observe Only. Use a new annual replay ID when switching.")]
+        public string Blueprint {get;set;}
+
+        global::Ninjex.EdgeLab.Deployment.V6Blueprint snapshot;
+        string Models {get{return snapshot==null?"|H|COpen|D|E|CMid|":snapshot.Models;}}
+        int WaitSeconds {get{return snapshot==null?10:snapshot.Delay;}}
+        string Selection {get{return snapshot==null?global::Ninjex.EdgeLab.Deployment.V6Blueprint.BuiltIn:snapshot.Selection;}}
+        void VerifyBlueprint(){
+            if(Blueprint!=Selection)throw new InvalidOperationException("Blueprint selection changed. Restart with the intended template.");
+            if(snapshot!=null){
+                if(Mode!=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.Playback101 &&
+                   Mode!=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly)
+                    throw new InvalidOperationException("Research blueprints require Playback101 or Observe Only.");
+                // Verify the pin from the template, never replace the running snapshot.
+                global::Ninjex.EdgeLab.Deployment.BlueprintCatalog.Resolve(Selection);
+            }
+        }
         const int Policy=3;
         global::Ninjex.EdgeLab.Deployment.SessionPolicy policy;
         global::Ninjex.EdgeLab.Deployment.ExecutionRoute route;
@@ -574,7 +808,6 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         double bestDay;
         bool qualified;
-        const int WaitSeconds=10;
         readonly CultureInfo inv=CultureInfo.InvariantCulture;
         SignalEngine engine;
         SignalEngine.Idea pending;
@@ -935,7 +1168,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         void StopMonitor(string reason){
             halted=true;pending=null;
             try{Log(EasternNow(),"MonitorBlocked",reason);}catch(Exception){}
-            Print(Name+" | EL-08C.6 MONITOR BLOCKED | "+reason+" | NO ORDERS");
+            Print(Name+" | EL-08C.8C MONITOR BLOCKED | "+reason+" | NO ORDERS");
         }
         void StartMonitor(string dir){
             lock(monitorSync){
@@ -953,7 +1186,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         boundAccount.Get(AccountItem.NetLiquidation,Currency.UsDollar),InitializeHistory);
                     string status=policy.Plan+" "+policy.Phase+" "+ledger.Summary();
                     Log(now,"MonitorStart",status);
-                    Print(Name+" | EL-08C.6 READ ONLY | "+status+" | NO ORDERS");
+                    Print(Name+" | EL-08C.8C READ ONLY | "+status+" | NO ORDERS");
                 }catch(Exception ex){StopMonitor(ex.Message);}
             }
         }
@@ -1081,11 +1314,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected override void OnStateChange(){
             if(State==State.SetDefaults){
                 Name="NinjexSwingVwapPortfolio"+(AutomaticPlayback?"Annual":HistoricalPair?Expiry.Replace("-",""):"");
+                Blueprint=global::Ninjex.EdgeLab.Deployment.V6Blueprint.BuiltIn;
                 AnnualReplayId=string.Empty;
                 FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=false;AllowStudyGaps=false;SimDailyLossCount=0;
-                Description=AutomaticPlayback?"EL-08C.6 | Playback101 only | MNQ 03-26 chart | five automatic MNQ/NQ pairs":
-                    "EL-08C.6 | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
+                Description=AutomaticPlayback?"EL-08C.8C | Playback101 only | MNQ 03-26 chart | five automatic MNQ/NQ pairs":
+                    "EL-08C.8C | Swing VWAP V6 | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
                 Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research;
                 Phase=global::Ninjex.EdgeLab.Deployment.AccountPhase.Evaluation;
@@ -1127,7 +1361,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 foreach(var series in BarsArray)if(series.TradingHours.Name!="CME US Index Futures ETH")
                     throw new InvalidOperationException("Use CME US Index Futures ETH on all series.");
+                snapshot=global::Ninjex.EdgeLab.Deployment.BlueprintCatalog.Resolve(Blueprint);
             }else if(State==State.Realtime){
+                VerifyBlueprint();
                 string dir=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
                 Directory.CreateDirectory(dir);
                 route=Mode;
@@ -1140,7 +1376,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 boundConnection=Account==null?null:Account.Connection;
                 boundConnectionName=boundConnection==null || boundConnection.Options==null?null:boundConnection.Options.Name;
                 if(monitoring){
-                    Print(Name+" | EL-08C.6 monitor log | "+OpenLog());
+                    Print(Name+" | EL-08C.8C monitor log | "+OpenLog());
                     StartMonitor(dir);return;
                 }
                 string problem=GateProblem();
@@ -1155,7 +1391,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 if(problem==null && studyId.Length>0){
                     try{
-                        annual=new global::Ninjex.EdgeLab.Deployment.AnnualPlayback(dir,studyId,policy.Plan,Expiry,studyStart,allowStudyGaps,AutomaticPlayback);
+                        annual=new global::Ninjex.EdgeLab.Deployment.AnnualPlayback(dir,studyId,policy.Plan,Expiry,studyStart,allowStudyGaps,AutomaticPlayback,snapshot==null?"":snapshot.Pin);
                         net=annual.Net;bestClose=annual.HighClose;bestDay=annual.HighDay;qualified=annual.Passed;
                         if(AutomaticPlayback)SelectAnnualPair(true);
                         Print(Name+" | Annual "+studyId+" | next "+annual.Next.ToString("yyyy-MM-dd",inv)+
@@ -1197,7 +1433,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
         }
         string OpenLog(){
-            string path=Path.Combine(logDirectory,(monitoring?"Monitor-":"V6E2-")+Expiry+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".csv");
+            string path=Path.Combine(logDirectory,(monitoring?"Monitor-":snapshot==null?"V6E2-":"ELBP1-")+Expiry+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".csv");
             writer=new StreamWriter(path,false);writer.AutoFlush=true;
             writer.WriteLine(monitoring?"TimeET,Event,Detail":"TimeET,Event,Detail,Net,BestClose,RemainingAtFlat");
             return path;
@@ -1205,11 +1441,13 @@ namespace NinjaTrader.NinjaScript.Strategies
         void StartSegment(string problem){
             string path=OpenLog();
             Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+policy.Funded+" seconds="+WaitSeconds+
-                " EL-08C.6 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
+                " EL-08C.8C mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
                 (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified+" first="+studyStart+" allowGaps="+allowStudyGaps+" incompleteDays="+annual.IncompleteDays)+
                 (AutomaticPlayback?" autoPairs=True":"")+
+                (snapshot==null?"":" blueprint="+snapshot.Audit)+
                 (armed?"":" reason="+problem));
-            Print(Name+" EL-08C.6 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+            Print(Name+" | "+(snapshot==null?Selection:snapshot.Audit)+" | models="+Models+" delay="+WaitSeconds+"s");
+            Print(Name+" EL-08C.8C | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
         }
         void SelectAnnualPair(bool restoring){
             string expiry=global::Ninjex.EdgeLab.Deployment.AnnualPlayback.Contract(annual.Next);
@@ -1346,6 +1584,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             if(!closedDay && open==0){
                 if(annual!=null){
+                    VerifyBlueprint();
                     if(mnqMinute!=539 || activeMinute!=539 || minutesCaptured+engine.Missing!=540 ||
                        (!allowStudyGaps && (engine.Gap || missingMNQ>0))){
                         Fault(t,"Incomplete paired session. No checkpoint.");return;
@@ -1581,8 +1820,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(!(bid>0 && ask>bid)){Log(t,"Skip","No MNQ quote "+next.Key);return;}
                 int q=next.Side;
                 int priceTicks=(int)Math.Round((q>0?ask:bid)*4);
-                int risk=Rules.Risk(next.Key,q,priceTicks,next.Swing);
-                int target=Rules.Target(next.Key,risk);
+                // Only check disk at flat decision boundaries, never during exit or protection.
+                VerifyBlueprint();
+                int risk=snapshot==null?Rules.Risk(next.Key,q,priceTicks,next.Swing):snapshot.Risk(next.Key,q,priceTicks,next.Swing);
+                int target=snapshot==null?Rules.Target(next.Key,risk):snapshot.Target(next.Key,risk);
                 if(monitoring){PreviewAccount(t,next.Key,risk,target,q);return;}
                 int qty=Rules.Size(Policy,policy.Funded,Room(),net-starting,.5*(risk+2)+2);
                 string blocked=qualified && !keepTrading?"Evaluation completed":policy.BlockReason(Room(),net-starting,qty,risk);

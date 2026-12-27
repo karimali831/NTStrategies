@@ -1,4 +1,6 @@
-# EdgeLab EL-08C.6 · Simulator acceptance checklist
+# EdgeLab EL-08C.8C · Simulator acceptance checklist
+
+For a dashboard export, follow the [blueprint instructions](EL-08C.8C.md). The V6E2 comparison instructions below apply to **Built-in V6 Control**.
 
 This build only places simulated orders on Playback101 or Sim101. The monitor and prop preflight remain read-only. A historical replay cannot verify provider balances, connection recovery or real fill quality.
 
@@ -12,7 +14,7 @@ Use **NinjexSwingVwapPortfolioAnnual** for one Playback101 instance and one save
 4. Set account and execution mode to **Playback101**, allow Playback101 orders only, select **LucidFlex50KDaily1200**, **Evaluation** and **Continue after qualification**. Leave Expected account blank. Save one template. A blank annual replay ID is rejected.
 5. For a fresh full run select **Dec31_2025** and a new ID such as **MNQYear02**. Keep strict checking for clean comparisons. If accepting gaps for research, enable **Continue through short gaps (incomplete results)**. The rules below still apply. No setting skips a missing session or permits a rollover with unresolved exposure.
 6. To **resume** a study, keep its ID, first paired session, profile and gap policy. Start before 07:00 ET on its next required date. For example, a checkpoint through 12 June with an incomplete 11 June requires the short-gap option. Expect **Selected MNQ / NQ 09-26** and **next 2026-06-15**. Check net, remaining room and incomplete-day count. Replaying earlier ticks under that ID ignores completed dates.
-7. Check Output for **EL-08C.6**, **Selected**, the expected next date and **Playback101 simulated orders**. An enabled strategy showing **Observe only** cannot submit. Verify the first expected signal, quantity, native orders and protective brackets before accelerating.
+7. Check Output for **EL-08C.8C**, **Selected**, the expected next date and **Playback101 simulated orders**. An enabled strategy showing **Observe only** cannot submit. Verify the first expected signal, quantity, native orders and protective brackets before accelerating.
 
 One account lock and one study lock stay held throughout. After each flat Close the strategy checks the next date, announces **Rolled to** on a contract change and opens a separate V6E2 CSV when that pair starts. The first trading dates for the handoffs are 16 March, 15 June, 14 September and 14 December 2026. Keep Playback running across those boundaries. There is no template change or intermediate export. If the run stops, inspect the log, account and saved checkpoints before restarting. Never remove a lock to force another writer.
 
@@ -31,8 +33,8 @@ At **Complete**, confirm flat and save the Playback101 Trades export before rese
 
 ## Install and compare
 
-1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.6. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
-2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.6 build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
+1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.8C. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
+2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.8C build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
 3. For cross-version review use EdgeLab comparison and the original Trades exports. Check signals, stop/target distances, fill quantities, prices, execution times, fees, end-of-day balances and discrepancies. Keep reference and forward results separate.
 
 ## Record a pass, failure or untested result for every row
