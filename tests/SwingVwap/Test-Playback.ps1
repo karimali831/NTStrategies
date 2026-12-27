@@ -20,9 +20,12 @@ namespace NinjaTrader.Cbi
     public enum ConnectionStatus { Connected, Disconnected }
     public enum MarketPosition { Flat, Long, Short }
     public enum OrderState { Accepted, Working, PartFilled, Filled, Cancelled, Rejected, Unknown }
+    public enum OrderType { Market, StopMarket, Limit }
+    public enum ConnectionLossHandling { Recalculate, StopStrategy }
     public enum OrderAction { Buy, Sell, SellShort, BuyToCover }
     public enum ErrorCode { NoError }
     public enum EntryHandling { AllEntries }
+    public enum StopTargetHandling { PerEntryExecution, ByStrategyPosition }
     public enum SetOrderQuantity { Strategy }
 
     public enum StartBehavior { WaitUntilFlat }
@@ -59,7 +62,8 @@ namespace NinjaTrader.Cbi
     }
     public class Order
     {
-        public string Name, OrderId, FromEntrySignal;
+        public string Name, OrderId, FromEntrySignal, Oco;
+        public OrderType OrderType;
         public OrderAction OrderAction;
         public OrderState OrderState;
         public Instrument Instrument;
@@ -97,6 +101,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         public StartBehavior StartBehavior;
         public RealtimeErrorHandling RealtimeErrorHandling;
         public SetOrderQuantity SetOrderQuantity;
+        public ConnectionLossHandling ConnectionLossHandling;
+        public StopTargetHandling StopTargetHandling;
         public double TickSize = .25;
         public Instrument Instrument = new Instrument();
         public BarsPeriod BarsPeriod = new BarsPeriod();
@@ -104,6 +110,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         public Account Account = new Account();
         public Position Position = new Position(), PositionAccount = new Position();
 
+        public Position[] Positions { get{return new[]{Position};} }
+        public Position[] PositionsAccount { get{return new[]{PositionAccount};} }
         public int[] CurrentBars = {0,0};
         public DateTime[][] Times = {new DateTime[1],new DateTime[1]};
         public int stop,target,orders;
@@ -113,22 +121,66 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected void SetProfitTarget(string tag, CalculationMode mode,double value){target=(int)value;}
         protected void EnterShort(int bip,int n,string tag){Submit(bip,n,tag,false);}
         protected void EnterLong(int bip,int n,string tag){Submit(bip,n,tag,true);}
+        public Order nativeEntry;
+        public readonly List<Order> brackets=new List<Order>();
+        public bool hold;
+        public DateTime clock=new DateTime(2026,12,14,9,40,10);
+        public void Notify(Order o,OrderState state,int qty,double limit=0,double sl=0,int filled=0){
+            o.OrderState=state;
+            OnOrderUpdate(o,limit,sl,qty,filled,0,state,Times[0][0],ErrorCode.NoError,"");
+        }
+        public void Fill(Order o,string id,int n,double price){
+            if(o==nativeEntry){
+                Position.Quantity+=n;
+                Position.MarketPosition=o.OrderAction==OrderAction.SellShort?MarketPosition.Short:MarketPosition.Long;
+            }else{
+                Position.Quantity-=n;
+                if(Position.Quantity==0)Position.MarketPosition=MarketPosition.Flat;
+            }
+            PositionAccount.Quantity=Position.Quantity;PositionAccount.MarketPosition=Position.MarketPosition;
+            OnExecutionUpdate(new Execution{Order=o},id,price,n,Position.MarketPosition,o.OrderId,Times[0][0]);
+        }
+        public void Repeat(Order o,string id,int qty,double price){
+            OnExecutionUpdate(new Execution{Order=o},id,price,qty,Position.MarketPosition,o.OrderId,Times[0][0]);
+        }
+        public Order Leg(bool isStop,string group="G"){
+            var o=new Order{FromEntrySignal=entry,Name=isStop?"Stop loss":"Profit target",
+                Oco=group,OrderType=isStop?OrderType.StopMarket:OrderType.Limit,OrderAction=nativeEntry.OrderAction==OrderAction.Buy?OrderAction.Sell:OrderAction.BuyToCover};
+            brackets.Add(o);
+            return o;
+        }
+        public void Pair(string group,int n,double price){
+            int sign=nativeEntry.OrderAction==OrderAction.Buy?1:-1;
+            Notify(Leg(true,group),OrderState.Accepted,n,0,price-sign*stop*.25);
+            Notify(Leg(false,group),OrderState.Working,n,price+sign*target*.25);
+        }
+        public void Disconnect(bool orderLost=true){
+            OnConnectionStatusUpdate(new ConnectionStatusEventArgs{Connection=Account.Connection,
+                Status=orderLost?ConnectionStatus.Disconnected:ConnectionStatus.Connected,
+                PriceStatus=ConnectionStatus.Disconnected});
+        }
         void Submit(int bip,int n,string tag,bool buy){
             if(bip!=0 || n<1 || stop<80 || target<120 || entry!=null)throw new Exception("No bracket or duplicate");
-            entry=tag;orders++;Position.Quantity=n;Position.MarketPosition=buy?MarketPosition.Long:MarketPosition.Short;
-            OnExecutionUpdate(new Execution{Order=new Order{Name=tag}},"fill",25000,n,Position.MarketPosition,tag,Times[0][0]);
-            var o=new Order{FromEntrySignal=tag,Name="Stop loss"};
-            OnOrderUpdate(o,0,25030,n,0,0,OrderState.Working,Times[0][0],ErrorCode.NoError,"");
-            o.Name="Profit target";
-            OnOrderUpdate(o,24900,0,n,0,0,OrderState.Working,Times[0][0],ErrorCode.NoError,"");
+            entry=tag;orders++;brackets.Clear();
+            nativeEntry=new Order{Name=tag,OrderId=tag,OrderAction=buy?OrderAction.Buy:OrderAction.SellShort};
+            Notify(nativeEntry,OrderState.Working,n);
+            if(hold)return;
+
+            Notify(nativeEntry,OrderState.Filled,n,0,0,n);
+            Fill(nativeEntry,tag+"-fill",n,25000);
+            Pair("G",n,25000);
         }
         protected void ExitShort(int bip,int n,string tag,string from){Close(n,tag,from);}
         protected void ExitLong(int bip,int n,string tag,string from){Close(n,tag,from);}
         void Close(int n,string tag,string from){
             if(entry!=from || Position.Quantity!=n)throw new Exception("Exit tag/qty");
-            OnExecutionUpdate(new Execution{Order=new Order{Name=tag,FromEntrySignal=from}},"exit",24995,n,MarketPosition.Flat,from+"Exit",Times[0][0]);
+            foreach(var leg in brackets)Notify(leg,OrderState.Cancelled,n);
+            Fill(new Order{Name=tag,FromEntrySignal=from,OrderAction=Position.MarketPosition==MarketPosition.Short?
+                OrderAction.BuyToCover:OrderAction.Sell},from+"-exit",n,24995);
             Position.Quantity=0;Position.MarketPosition=MarketPosition.Flat;entry=null;
         }
+        public Action<object> safety;
+        protected void TriggerCustomEvent(Action<object> action,object arg){safety=action;}
         protected virtual void OnAccountItemUpdate(Account a,AccountItem item,double value) {}
         protected virtual void OnConnectionStatusUpdate(ConnectionStatusEventArgs change) {}
         protected virtual void OnStateChange() {}
@@ -168,11 +220,14 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Change(State.Realtime);
             return a;
         }
-        static string Finish(NinjexSwingVwapPortfolio a){
+        static string Finish(NinjexSwingVwapPortfolio a,bool keep=false){
             a.Change(State.Terminated);
             string file=Directory.GetFiles(NinjaTrader.Core.Globals.UserDataDir,"*.csv",SearchOption.AllDirectories)[0];
             string log=File.ReadAllText(file);
             File.Delete(file);
+            // Synthetic cases are independent except explicit restart tests.
+            if(!keep)foreach(string marker in Directory.GetFiles(NinjaTrader.Core.Globals.UserDataDir,"*.pending",SearchOption.AllDirectories))
+                if(Path.GetFileName(Path.GetDirectoryName(marker))=="Safety")File.Delete(marker);
             return log;
         }
         static void Check(bool ok,string context){
@@ -240,7 +295,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 OnAccountItemUpdate(Account,AccountItem.CashValue,value);
                 Mark(value);
             }
-            public void Disconnect(){
+            public void MonitorDisconnect(){
                 OnConnectionStatusUpdate(new ConnectionStatusEventArgs{Connection=Account.Connection,Status=ConnectionStatus.Disconnected});
             }
         }
@@ -291,7 +346,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             VerifyMonitor(Monitor("Floor",a=>a.ConfirmedFloor=49960),"Projected stop reaches confirmed loss floor");
             VerifyMonitor(Monitor("Late"),"Daily limit touched",a=>{a.Mark(48800);a.Mark(50000);});
             VerifyMonitor(Monitor("Safe"),"Account exposure",a=>a.Account.Orders.Add(new Order{OrderState=OrderState.Working}));
-            VerifyMonitor(Monitor("Safe"),"interrupted",a=>a.Disconnect());
+            VerifyMonitor(Monitor("Safe"),"interrupted",a=>a.MonitorDisconnect());
             VerifyMonitor(Monitor("Safe"),"Expected account mismatch",a=>a.Account=new Account());
             VerifyMonitor(Monitor("Safe"),"profile and phase",a=>a.Phase=AccountPhase.Funded);
             VerifyMonitor(Monitor("Safe"),"both permissions off",a=>a.EnableSimOrders=true);
@@ -347,6 +402,123 @@ namespace NinjaTrader.NinjaScript.Strategies
             File.AppendAllText(file,"broken");blocked(2,53000,50100);
             File.Delete(file);blocked(2,53000,50100);
             Console.WriteLine("PASS: exclusive ledger, confirmed rollover, floor ratchet and cap, interrupted, missing and damaged state");
+        }
+        static readonly DateTime dueH=start.AddMinutes(160).AddSeconds(10);
+        static NinjexSwingVwapPortfolio InFlight(){
+            var a=Start();a.hold=true;SetupH(a);a.Tick(1,dueH,100000);a.Tick(0,dueH,100000);
+            Check(a.orders==1,"Missing native entry");
+            return a;
+        }
+        static void Advance(NinjexSwingVwapPortfolio a,int seconds){
+            a.Tick(1,dueH.AddSeconds(seconds),100000);
+            a.Tick(0,dueH.AddSeconds(seconds),100000);
+        }
+        static void VerifyHalt(NinjexSwingVwapPortfolio a,string reason,int closeCalls=1,bool keep=false){
+            Advance(a,12);
+            string log=Finish(a,keep);
+            Check(Occurrences(log,",Halt,")==1 && log.Contains(reason) && a.orders==1 &&
+                a.Output.FindAll(s=>s=="CloseStrategy EL6Fault").Count==closeCalls &&
+                !log.Contains(",Checkpoint,"),"Halt expected "+reason+" got "+log+" messages "+string.Join(" / ",a.Output));
+        }
+        sealed class Timed : NinjexSwingVwapPortfolio {
+            internal override DateTime EasternNow(){return clock;}
+        }
+        static Timed TimedSim(bool hold){
+            Connection.PlaybackConnection=null;
+            var a=new Timed();
+            a.Change(State.SetDefaults);a.Account.Name="Sim101";a.Account.Connection=new Connection();
+            a.Account.Connection.Options.Name="Sim feed";
+            Sim(a);a.CurrentBars=new int[]{99,99};a.hold=hold;
+            a.Change(State.Configure);a.Change(State.DataLoaded);a.Change(State.Realtime);
+            SetupH(a);a.Tick(1,dueH,100000);a.Tick(0,dueH,100000);
+            Check(a.orders==1,"Sim missing entry");return a;
+        }
+        static void Pulse(NinjexSwingVwapPortfolio a){
+            Check(System.Threading.SpinWait.SpinUntil(()=>a.safety!=null,3000),"No timer callback");
+            a.safety(null);
+        }
+        static void ExecutionChecks(){
+            var a=InFlight();
+            // Follow the native sequence. Protection callbacks arrive before each entry execution.
+            a.Pair("A",1,25000);
+            a.Fill(a.nativeEntry,"first",1,25000);
+            a.nativeEntry.OrderId="changed";
+            a.Repeat(a.nativeEntry,"first",1,25000);
+            a.Pair("B",1,24999.75);
+            a.Fill(a.nativeEntry,"second",1,24999.75);
+            Advance(a,4);
+            a.Notify(a.brackets[1],OrderState.Filled,1,24970,0,1);
+            a.Notify(a.brackets[0],OrderState.Cancelled,1);
+            a.Fill(a.brackets[1],"first-target",1,24970);
+            Advance(a,6);
+            a.Notify(a.brackets[3],OrderState.Filled,1,24969.75,0,1);
+            a.Notify(a.brackets[2],OrderState.Cancelled,1);
+            a.Fill(a.brackets[3],"second-target",1,24969.75);
+            Advance(a,7);
+            string log=Finish(a,true);
+            Check(!log.Contains(",Halt,") && log.Contains(",Protected,") && log.Contains(",Reconciled,") &&
+                Occurrences(log,",Fill,")==4 && log.Contains("open=0,116,0,2116") && a.orders==1,log);
+            foreach(string issue in new[]{"no stop","wrong qty","wrong target","wrong OCO","split missing","cancel","duplicate leg","partial timeout"}){
+                a=InFlight();
+                if(issue=="split missing" || issue=="partial timeout"){
+                    a.Pair("A",1,25000);a.Fill(a.nativeEntry,"first",1,25000);
+                    if(issue=="split missing")a.Fill(a.nativeEntry,"second",1,24999.75);
+                }else{
+                    a.Fill(a.nativeEntry,"fill",2,25000);
+                    if(issue=="no stop")a.Notify(a.Leg(false),OrderState.Working,2,24970);
+                    if(issue=="wrong qty")a.Pair("A",1,25000);
+                    if(issue=="wrong target" || issue=="wrong OCO"){
+                        a.Notify(a.Leg(true),OrderState.Accepted,2,0,25020);
+                        a.Notify(a.Leg(false,issue=="wrong OCO"?"other":"G"),OrderState.Working,2,issue=="wrong target"?24971:24970);
+                    }
+                    if(issue=="cancel" || issue=="duplicate leg"){
+                        a.Pair("A",2,25000);
+                        if(issue=="cancel")a.Notify(a.brackets[0],OrderState.Cancelled,2);
+                        else a.Notify(a.Leg(true,"A"),OrderState.Accepted,2,0,25020);
+                    }
+                }
+                Advance(a,4);
+                VerifyHalt(a,issue=="partial timeout"?"not completely filled":"Bracket coverage");
+            }
+            a=InFlight();
+            a.Fill(a.nativeEntry,"fill",2,25000);
+            a.Notify(a.Leg(true),OrderState.Rejected,2,0,25020);
+            VerifyHalt(a,"native StopCancelClose",0);
+            a=InFlight();a.Notify(new Order{Name=a.entry,OrderAction=OrderAction.SellShort},OrderState.Working,2);VerifyHalt(a,"Duplicate native entry");
+            a=InFlight();a.Fill(a.nativeEntry,"id",1,25000);a.Fill(a.nativeEntry,"id",1,25001);
+            VerifyHalt(a,"Conflicting execution ID");
+            a=InFlight();a.Notify(a.nativeEntry,OrderState.Cancelled,2);VerifyHalt(a,"Entry cancelled");
+            a=InFlight();a.Fill(a.nativeEntry,"fill",1,25000);a.Pair("A",1,25000);
+            a.Fill(a.brackets[1],"premature",1,24970);VerifyHalt(a,"interleaved");
+            a=InFlight();a.Fill(a.nativeEntry,"fill",2,25000);a.Pair("A",2,25000);
+            a.Disconnect();a.Disconnect();VerifyHalt(a,"connection interrupted",0,true);
+            var blocked=Start();SetupH(blocked);Advance(blocked,0);
+            log=Finish(blocked);Check(log.Contains("Unresolved entry") && blocked.orders==0,log);
+            a=InFlight();a.Disconnect(false);VerifyHalt(a,"connection interrupted");
+            a=InFlight();a.Account.Name="Different";a.Disconnect(false);VerifyHalt(a,"connection interrupted",0);
+            a=InFlight();a.Fill(a.nativeEntry,"fill",2,25000);a.Pair("A",2,25000);
+            a.Notify(a.brackets[1],OrderState.Filled,2,24970,0,2);
+            a.Fill(a.brackets[1],"exit",2,24970);Advance(a,4);VerifyHalt(a,"Exit not reconciled");
+            a=InFlight();a.Fill(a.nativeEntry,"fill",2,25000);a.Pair("A",2,25000);
+            a.PositionAccount.MarketPosition=MarketPosition.Flat;a.PositionAccount.Quantity=0;
+            Advance(a,1);Advance(a,4);VerifyHalt(a,"exposure disagree",0);
+            a=InFlight();a.Fill(a.nativeEntry,"fill",2,25000);
+            var wrong=a.Leg(true);wrong.OrderType=OrderType.Limit;
+            a.Notify(wrong,OrderState.Accepted,2,0,25020);VerifyHalt(a,"protective order type");
+            Denied(s=>{Sim(s);s.ConnectionLossHandling=ConnectionLossHandling.Recalculate;},"Requires StopStrategy");
+            Denied(s=>{Sim(s);s.StopTargetHandling=StopTargetHandling.ByStrategyPosition;},"per-entry execution");
+            Denied(s=>{Sim(s);s.Account.Positions.Add(new Position{Quantity=1,MarketPosition=MarketPosition.Long});},"orders at startup");
+            string dir=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
+            using(var other=new SimulationLease(dir,"Sim101")){
+                Denied(Sim,"Simulator blocked");
+            }
+            string path=Path.Combine(dir,"Safety","Playback101.stop");
+            a=InFlight();File.WriteAllText(path,"stop");Pulse(a);VerifyHalt(a,"Emergency stop");
+            log=Finish(Start());Check(log.Contains("Emergency stop") && !log.Contains(",Armed,"),log);
+            File.Delete(path);
+            var live=TimedSim(true);live.clock=live.clock.AddSeconds(11);Pulse(live);VerifyHalt(live,"not completely filled");
+            live=TimedSim(false);live.clock=live.clock.AddSeconds(16);Pulse(live);VerifyHalt(live,"Stale MNQ");
+            Console.WriteLine("PASS: EL-08C split protection, OCO exits, duplicate callbacks, rejected/missing orders, interruption, restart, timer and emergency stop");
         }
         static void DeploymentChecks(){
             var plan=new SessionPolicy(AccountPlan.LucidFlex50KDaily1200,AccountPhase.Evaluation);
@@ -538,6 +710,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         public static void Run(string path){
             NinjaTrader.Core.Globals.UserDataDir=path;
             DeploymentChecks();
+            ExecutionChecks();
             MonitorChecks();
             LedgerChecks(path);
             AnnualChecks();
@@ -628,6 +801,25 @@ Add-Type -TypeDefinition ($source + [Environment]::NewLine + $doubles)
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("SwingVwap-" + [guid]::NewGuid())
 try {
     [NinjaTrader.NinjaScript.Strategies.PlaybackTests]::Run($folder)
+    $control = Join-Path $PSScriptRoot 'Set-SimulatorStop.ps1'
+    $options = @{ Account='Playback101'; UserDataDir=$folder }
+    $status = & $control @options -Action Stop -WarningAction SilentlyContinue
+    if (!$status.StopRequested) { throw 'Emergency signal missing' }
+    $marker = Join-Path $status.Directory 'Playback101.pending'
+    [IO.File]::WriteAllText($marker,'test only')
+    $denied=$false
+    try { & $control @options -Action Reset } catch { $denied=$true }
+    if (!$denied) { throw 'Reset allowed without review' }
+    $handle = [IO.File]::Open((Join-Path $status.Directory 'Playback101.lock'),'OpenOrCreate','ReadWrite','None')
+    try {
+        $denied=$false
+        try { & $control @options -Action Reset -VerifiedFlatNoWorkingOrders } catch { $denied=$true }
+        if (!$denied) { throw 'Active simulator reset' }
+    } finally { $handle.Dispose() }
+    $status = & $control @options -Action Reset -VerifiedFlatNoWorkingOrders
+    if ($status.StopRequested -or $status.UnresolvedEntry -or
+        @(Get-ChildItem $status.Directory -Filter 'Playback101.*.reviewed').Count -ne 2) { throw 'Safety archive failed' }
+    Write-Output 'PASS: simulator stop signal, exclusive reset and recovery archive'
 } finally {
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
