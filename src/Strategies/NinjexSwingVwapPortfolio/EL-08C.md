@@ -1,4 +1,4 @@
-# EdgeLab EL-08C · Simulator acceptance checklist
+# EdgeLab EL-08C.1 · Simulator acceptance checklist
 
 This build only places simulated orders on Playback101 or Sim101. The monitor and prop preflight remain read-only. A historical replay cannot verify provider balances, connection recovery or real fill quality.
 
@@ -10,8 +10,8 @@ This build only places simulated orders on Playback101 or Sim101. The monitor an
 
 ## Install and compare
 
-1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets, StopCancelClose and StopStrategy for connection loss. Disable exit on session close.
-2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
+1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.1. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
+2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.1 build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
 3. For cross-version review use EdgeLab comparison and the original Trades exports. Check signals, stop/target distances, fill quantities, prices, execution times, fees, end-of-day balances and discrepancies. Keep reference and forward results separate.
 
 ## Record a pass, failure or untested result for every row
@@ -29,6 +29,15 @@ This build only places simulated orders on Playback101 or Sim101. The monitor an
 | Account monitor | Disconnect Playback and follow [EL-08B](EL-08B.md). Compare cash, net liquidation, daily room, lowest value, verified floor and flat restart with the account. Check the monitor never routes orders. |
 | Sim101 live feed | With Playback disconnected, confirm Sim101 only and no copier. Verify the connection, actual bracket acknowledgements, fills, time exit, unexpected position changes and watchdog under supervision. Recheck the account after every fault. |
 
+## Connection settings and historical gaps
+
+NinjaTrader controls the strategy lifecycle on connection loss. EL-08C.1 leaves the selected policy intact, including Keep running. It does not override Relay or reconnect adapters. Test with a separate simulator and no copier.
+
+1. Start connected. In Keep running mode interrupt the feed while flat, with a pending entry and during a protected simulated position in separate trials. A status event alone should produce no Halt, CloseStrategy request or duplicate order. Check actual positions, working stops, targets and OCO groups after reconnect. Fills may have occurred while offline.
+2. Confirm that an unavailable order route skips an entry due then. No missed entry is queued. For a pending submission the existing marker stays in place. The next online checks allow a fresh timeout window for callbacks. A time exit requires an available route and a subsequent MNQ tick. Inspect exposure immediately if offline near the close.
+3. A reconnect can replace the connection object for the same selected account and named route. A different account or route, a rejected order, missing protection, unresolved position mismatch, risk limit or explicit emergency stop remains an independent failure. A native stop or restart still requires checking the account and outstanding markers. Never assume automatic adoption of orders.
+4. Historical playback still requires all 540 minutes of each paired series before a named checkpoint. For a minute jump, compare the logged first missing minute, count, previous tick and received tick with the stored Last export. Preserve the original data, repair the source if possible and retry from the last complete checkpoint. A gap in the signal series can also park new signals for the day outside a named study.
+
 ## Emergency stop and restart
 
 The local helper writes a file. It cannot close an account by itself. Use the following from the repository root in PowerShell. Replace Playback101 with Sim101 when testing that simulator. For a custom NinjaTrader user directory pass `-UserDataDir` and check the resulting path against Output.
@@ -41,7 +50,7 @@ $helper = './tests/SwingVwap/Set-SimulatorStop.ps1'
 
 Alternatively create the exact empty file printed in Output, usually `NinjexData/EdgeLab/V6E/Safety/Playback101.stop` under NinjaTrader user data. Ensure Windows did not append .txt. Check NinjaTrader immediately. If a disconnect, paused engine or platform error prevents shutdown, intervene in the simulator directly. A Halt or stop flag does not prove that positions or orders are clear.
 
-The strategy requests a shutdown for its own simulated exposure when the route is valid and positions agree. Native order errors use NinjaTrader StopCancelClose. On loss of the order connection or disagreement it blocks entries and requires reconciliation. It cannot submit an exit through a disconnected route. It never takes over an existing position.
+The strategy requests a shutdown for its own simulated exposure when the route is valid and positions agree. Native order errors use NinjaTrader StopCancelClose. A position disagreement requires reconciliation. It cannot submit an exit through a disconnected route. It never takes over an existing position.
 
 After a halt, disable all instances. Verify the account, instrument, order history, positions, working orders, fills and last completed checkpoint. Resolve any outstanding exposure manually. Only once flat with no working orders and a reviewed history, archive the failure markers.
 
@@ -53,7 +62,7 @@ Reset is an operator acknowledgement. It cannot inspect NinjaTrader. It takes th
 
 ## Timing and test boundaries
 
-Playback uses the paired instrument clocks for execution deadlines. Sim101 adds a wall-clock watchdog. The stop-file check runs through a NinjaScript custom event roughly every 250 ms when the platform is responsive, and before each entry. The initial bracket grace is three seconds, then one second after a coverage change to accommodate order and execution callback sequencing. Entry and time-exit timeouts are ten seconds. A two-second position discrepancy, three-second unsettled exit or fifteen-second Sim101 MNQ feed outage during exposure triggers a halt. These are detection thresholds, never guarantees of an exit or maximum loss.
+Playback uses the paired instrument clocks for execution deadlines. Sim101 adds a wall-clock watchdog. The stop-file check runs through a NinjaScript custom event roughly every 250 ms when the platform is responsive, and before each entry. The initial bracket grace is three seconds, then one second after a coverage change to accommodate order and execution callback sequencing. Entry and time-exit timeouts are ten seconds. A two-second position discrepancy or three-second unsettled exit can trigger a halt. During Sim101 exposure, fifteen seconds without MNQ Last data produces a warning only. These are detection thresholds, never guarantees of an exit or maximum loss.
 
 Run `pwsh -NoProfile -File tests/SwingVwap/Test-Playback.ps1` from the repository root. This uses test doubles. Preserve the native logs and order grids for validation. A correct synthetic run cannot establish that the provider exposes the necessary order identities, OCO values, price events or account fields.
 

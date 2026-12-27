@@ -21,7 +21,7 @@ namespace NinjaTrader.Cbi
     public enum MarketPosition { Flat, Long, Short }
     public enum OrderState { Accepted, Working, PartFilled, Filled, Cancelled, Rejected, Unknown }
     public enum OrderType { Market, StopMarket, Limit }
-    public enum ConnectionLossHandling { Recalculate, StopStrategy }
+    public enum ConnectionLossHandling { Recalculate, StopStrategy, KeepRunning }
     public enum OrderAction { Buy, Sell, SellShort, BuyToCover }
     public enum ErrorCode { NoError }
     public enum EntryHandling { AllEntries }
@@ -346,7 +346,14 @@ namespace NinjaTrader.NinjaScript.Strategies
             VerifyMonitor(Monitor("Floor",a=>a.ConfirmedFloor=49960),"Projected stop reaches confirmed loss floor");
             VerifyMonitor(Monitor("Late"),"Daily limit touched",a=>{a.Mark(48800);a.Mark(50000);});
             VerifyMonitor(Monitor("Safe"),"Account exposure",a=>a.Account.Orders.Add(new Order{OrderState=OrderState.Working}));
-            VerifyMonitor(Monitor("Safe"),"interrupted",a=>a.MonitorDisconnect());
+            VerifyMonitor(Monitor("Safe"),"AccountPreview",a=>a.MonitorDisconnect());
+            VerifyMonitor(Monitor("Safe"),"AccountSkip",a=>a.Account.Connection.Status=ConnectionStatus.Disconnected);
+            var restored=Monitor("Safe");
+            restored.Account.Connection.Status=ConnectionStatus.Disconnected;
+            restored.Mark(0);
+            restored.Account.Connection=new Connection();restored.Account.Connection.Options.Name="Test";
+            restored.Mark(50000);
+            VerifyMonitor(restored,"AccountPreview");
             VerifyMonitor(Monitor("Safe"),"Expected account mismatch",a=>a.Account=new Account());
             VerifyMonitor(Monitor("Safe"),"profile and phase",a=>a.Phase=AccountPhase.Funded);
             VerifyMonitor(Monitor("Safe"),"both permissions off",a=>a.EnableSimOrders=true);
@@ -491,11 +498,15 @@ namespace NinjaTrader.NinjaScript.Strategies
             a=InFlight();a.Fill(a.nativeEntry,"fill",1,25000);a.Pair("A",1,25000);
             a.Fill(a.brackets[1],"premature",1,24970);VerifyHalt(a,"interleaved");
             a=InFlight();a.Fill(a.nativeEntry,"fill",2,25000);a.Pair("A",2,25000);
-            a.Disconnect();a.Disconnect();VerifyHalt(a,"connection interrupted",0,true);
+            a.Disconnect();a.Disconnect();Advance(a,1);
+            log=Finish(a,true);
+            Check(!log.Contains(",Halt,") && a.orders==1 && !a.Output.Contains("CloseStrategy EL6Fault"),log);
             var blocked=Start();SetupH(blocked);Advance(blocked,0);
             log=Finish(blocked);Check(log.Contains("Unresolved entry") && blocked.orders==0,log);
-            a=InFlight();a.Disconnect(false);VerifyHalt(a,"connection interrupted");
-            a=InFlight();a.Account.Name="Different";a.Disconnect(false);VerifyHalt(a,"connection interrupted",0);
+            a=InFlight();a.Disconnect(false);a.Fill(a.nativeEntry,"fill",2,25000);a.Pair("A",2,25000);
+            Advance(a,4);log=Finish(a);Check(!log.Contains(",Halt,") && a.orders==1,log);
+            a=InFlight();a.Account.Name="Different";a.Disconnect(false);Advance(a,1);
+            VerifyHalt(a,"Requires Playback101",0);
             a=InFlight();a.Fill(a.nativeEntry,"fill",2,25000);a.Pair("A",2,25000);
             a.Notify(a.brackets[1],OrderState.Filled,2,24970,0,2);
             a.Fill(a.brackets[1],"exit",2,24970);Advance(a,4);VerifyHalt(a,"Exit not reconciled");
@@ -505,7 +516,11 @@ namespace NinjaTrader.NinjaScript.Strategies
             a=InFlight();a.Fill(a.nativeEntry,"fill",2,25000);
             var wrong=a.Leg(true);wrong.OrderType=OrderType.Limit;
             a.Notify(wrong,OrderState.Accepted,2,0,25020);VerifyHalt(a,"protective order type");
-            Denied(s=>{Sim(s);s.ConnectionLossHandling=ConnectionLossHandling.Recalculate;},"Requires StopStrategy");
+            foreach(ConnectionLossHandling handling in Enum.GetValues(typeof(ConnectionLossHandling))){
+                var native=Configure(x=>{Sim(x);x.ConnectionLossHandling=handling;});
+                log=Trigger(native);
+                Check(native.ConnectionLossHandling==handling && native.orders==1 && !log.Contains(",Halt,"),log);
+            }
             Denied(s=>{Sim(s);s.StopTargetHandling=StopTargetHandling.ByStrategyPosition;},"per-entry execution");
             Denied(s=>{Sim(s);s.Account.Positions.Add(new Position{Quantity=1,MarketPosition=MarketPosition.Long});},"orders at startup");
             string dir=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
@@ -517,8 +532,49 @@ namespace NinjaTrader.NinjaScript.Strategies
             log=Finish(Start());Check(log.Contains("Emergency stop") && !log.Contains(",Armed,"),log);
             File.Delete(path);
             var live=TimedSim(true);live.clock=live.clock.AddSeconds(11);Pulse(live);VerifyHalt(live,"not completely filled");
-            live=TimedSim(false);live.clock=live.clock.AddSeconds(16);Pulse(live);VerifyHalt(live,"Stale MNQ");
+            live=TimedSim(false);live.clock=live.clock.AddSeconds(16);Pulse(live);Pulse(live);
+            log=Finish(live);Check(Occurrences(log,",Warning,")==1 && !log.Contains(",Halt,") && live.orders==1,log);
+            ReconnectChecks();
             Console.WriteLine("PASS: EL-08C split protection, OCO exits, duplicate callbacks, rejected/missing orders, interruption, restart, timer and emergency stop");
+        }
+        static void ReconnectChecks(){
+            var a=TimedSim(false);
+            var original=a.Account.Connection;
+            a.Disconnect();a.Account.Connection=null;
+            a.clock=a.clock.AddMinutes(2);Pulse(a);
+            a.Account.Connection=new Connection();a.Account.Connection.Options.Name=original.Options.Name;
+            Pulse(a);Advance(a,2);
+            Check(a.Position.Quantity==2 && a.orders==1,"Open exposure changed");
+            a.Account.Connection.Status=ConnectionStatus.Disconnected;
+            a.Tick(0,start.AddHours(9),100000);
+            Check(a.entry!=null,"Attempted time exit while unavailable");
+            a.Account.Connection.Status=ConnectionStatus.Connected;
+            a.Tick(0,start.AddHours(9).AddSeconds(1),100000);
+            string log=Finish(a);
+            Check(a.orders==1 && a.entry==null && log.Contains(",Reconciled,") && !log.Contains(",Halt,")
+                && !a.Output.Contains("CloseStrategy EL6Fault"),log);
+            a=TimedSim(true);
+            a.Account.Connection.Status=ConnectionStatus.Disconnected;
+            a.clock=a.clock.AddSeconds(20);Pulse(a);
+            a.Account.Connection.Status=ConnectionStatus.Connected;Pulse(a);
+            a.Fill(a.nativeEntry,"after",2,25000);a.Pair("A",2,25000);Pulse(a);
+            log=Finish(a);Check(a.orders==1 && log.Contains(",Protected,") && !log.Contains(",Halt,"),log);
+            a=TimedSim(true);a.Account.Connection.Status=ConnectionStatus.Disconnected;Pulse(a);
+            a.clock=a.clock.AddMinutes(2);a.Account.Connection.Status=ConnectionStatus.Connected;Pulse(a);
+            a.clock=a.clock.AddSeconds(11);Pulse(a);VerifyHalt(a,"not completely filled");
+            var ready=Configure(Sim);
+            ready.Account.Connection.Status=ConnectionStatus.Disconnected;Pulse(ready);
+            ready.Account.Connection.Status=ConnectionStatus.Connected;
+            log=Trigger(ready);Check(!log.Contains(",Halt,") && ready.orders==1,log);
+            var flat=Configure(Sim);
+            SetupH(flat);flat.Account.Connection.Status=ConnectionStatus.Disconnected;Advance(flat,0);
+            flat.Account.Connection.Status=ConnectionStatus.Connected;Advance(flat,1);
+            log=Finish(flat);
+            Check(flat.orders==0 && log.Contains(",Skip,H Order route unavailable") && !log.Contains(",Halt,"),log);
+            var stop=TimedSim(false);stop.Account.Connection.Status=ConnectionStatus.Disconnected;
+            string flag=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E","Safety","Sim101.stop");
+            File.WriteAllText(flag,"stop");Pulse(stop);VerifyHalt(stop,"Emergency stop",0);File.Delete(flag);
+            Console.WriteLine("PASS: NT native policy, flat, pending, protected, deferred exit, no re-entry, timeout and offline emergency stop");
         }
         static void DeploymentChecks(){
             var plan=new SessionPolicy(AccountPlan.LucidFlex50KDaily1200,AccountPhase.Evaluation);
@@ -541,7 +597,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             Denied(a=>{Sim(a);a.Mode=(ExecutionRoute)99;}, "Unknown execution mode");
             Denied(a=>{Sim(a);a.Phase=(AccountPhase)99;}, "Invalid account profile");
             Denied(a=>{Sim(a);Connection.PlaybackConnection=new Connection();}, "Disconnect Playback");
-            Denied(a=>{Sim(a);a.Account.Connection.Status=ConnectionStatus.Disconnected;}, "not connected");
+            Denied(a=>{Sim(a);a.Account.Connection.Status=ConnectionStatus.Disconnected;}, "Order route unavailable");
             Denied(a=>{Sim(a);a.PositionAccount.MarketPosition=MarketPosition.Long;}, "working orders at startup");
             Denied(a=>{Sim(a);a.Account.Orders.Add(new Order{Instrument=a.Instrument,OrderState=OrderState.Working});},
                 "working orders at startup");
@@ -657,6 +713,14 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Tick(1,first.AddHours(7),100000);
             a.Tick(0,first.AddHours(7).AddMinutes(1),100000);
             Check(Finish(a).Contains("Missing MNQ minute"),"Missing execution data");
+            a=Segment("03-26","MinuteJump");
+            // Mirror the 10:40:01.252 to 10:44:31.340 jump in the June 11 Last export.
+            for(int i=0;i<220;i++)a.Tick(0,first.AddHours(7).AddMinutes(i),100000);
+            a.Tick(0,first.AddHours(10).AddMinutes(40).AddMilliseconds(1252),100000);
+            a.Tick(0,first.AddHours(10).AddMinutes(44).AddMilliseconds(31340),100000);
+            string gapLog=Finish(a);
+            Check(gapLog.Contains("First missing ET 10:41 count=3 previous=10:40:01.2520000 received=10:44:31.3400000")
+                && !gapLog.Contains(",Checkpoint,"),gapLog);
             a=Segment("03-26","Missing");
             a.Tick(1,first.AddDays(1).AddHours(7),100000);
             Check(Finish(a).Contains("Missing session"),"Skipped start");
@@ -788,9 +852,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Check(log.Contains(",Intent,H qty=2")==submit && a.orders==(submit?1:0),mode+log);
                 if(mode=="disabled" || mode=="wrong account")Check(log.Contains(",Preview,H qty=2"),log);
                 if(mode=="normal")Check(a.entry==null && log.Contains("EL6Time") && log.Contains("Gap=False") && !log.Contains(",Halt,"),log);
-                if(mode=="disconnected")Check(log.Contains("Entry blocked - Playback status=Disconnected"),log);
+                if(mode=="disconnected")Check(log.Contains(",Skip,H Order route unavailable") && !log.Contains(",Halt,"),log);
                 if(mode=="changed account")Check(log.Contains("Entry blocked - Requires Playback101"),log);
-                if(mode=="exposed")Check(log.Contains("Exposure check - Playback status=Disconnected"),log);
+                if(mode=="exposed")Check(!log.Contains(",Halt,") && a.Position.Quantity==2,log);
             }
             Console.WriteLine("PASS: idle ticks, session close, clock handling, Playback101 gates and simulated entry/exit");
         }

@@ -17,7 +17,7 @@ This build supports simulated orders only. The order router accepts Playback101 
 | Sim101 | Sim101 with a connected feed and Playback disconnected | Only Allow Sim101 orders on. Select a LucidFlex profile and phase. Check for simulated order acknowledgements. |
 | PropPreflight | The specific account being checked | Both off. Choose a LucidFlex profile and enter the exact account name in Expected account. Checks account match, connection, platform settings and primary MNQ exposure at startup. Never submits, cancels or flattens. |
 
-A mismatch at startup leaves the instance in observation mode. Correct the settings while disabled, then restart. A changed route, account object, connection, profile or phase blocks subsequent entries. A halt requires inspection of the simulator's positions and orders. A disconnected strategy cannot guarantee an exit.
+A mismatch at startup leaves the instance in observation mode. Correct the settings while disabled, then restart. A changed route, account object, connection name, profile or phase blocks subsequent entries. For EL-08C.1 see [the native connection settings](EL-08C.md#connection-settings-and-historical-gaps). A halt requires inspection of the simulator's positions and orders. A disconnected strategy cannot guarantee an exit.
 
 ## Virtual account profiles
 
