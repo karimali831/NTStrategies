@@ -1,4 +1,4 @@
-# EdgeLab EL-08C.2 · Simulator acceptance checklist
+# EdgeLab EL-08C.5 · Simulator acceptance checklist
 
 This build only places simulated orders on Playback101 or Sim101. The monitor and prop preflight remain read-only. A historical replay cannot verify provider balances, connection recovery or real fill quality.
 
@@ -10,8 +10,8 @@ This build only places simulated orders on Playback101 or Sim101. The monitor an
 
 ## Install and compare
 
-1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.2. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
-2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.2 build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
+1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.5. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
+2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.5 build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
 3. For cross-version review use EdgeLab comparison and the original Trades exports. Check signals, stop/target distances, fill quantities, prices, execution times, fees, end-of-day balances and discrepancies. Keep reference and forward results separate.
 
 ## Record a pass, failure or untested result for every row
@@ -31,10 +31,10 @@ This build only places simulated orders on Playback101 or Sim101. The monitor an
 
 ## Connection settings and historical gaps
 
-NinjaTrader controls the strategy lifecycle on connection loss. EL-08C.2 leaves the selected policy intact, including Keep running. It does not override Relay or reconnect adapters. Test with a separate simulator and no copier.
+NinjaTrader controls the strategy lifecycle on connection loss. EL-08C.5 leaves the selected policy intact, including Keep running. It does not override Relay or reconnect adapters. Test with a separate simulator and no copier.
 
 1. Start connected. In Keep running mode interrupt the feed while flat, with a pending entry and during a protected simulated position in separate trials. A status event alone should produce no Halt, CloseStrategy request or duplicate order. Check actual positions, working stops, targets and OCO groups after reconnect. Fills may have occurred while offline.
-2. Confirm that an unavailable order route skips an entry due then. No missed entry is queued. For a pending submission the existing marker stays in place. The next online checks allow a fresh timeout window for callbacks. A time exit requires an available route and a subsequent MNQ tick. Inspect exposure immediately if offline near the close.
+2. Confirm that an unavailable order route skips an entry due then. No missed entry is queued. For a pending submission the existing marker stays in place. The next online checks allow a fresh timeout window for callbacks. A time exit requires an available route. Playback101 also needs a subsequent MNQ tick. Sim101 has an independent timer. Inspect exposure immediately if offline near the close.
 3. A reconnect can replace the connection object for the same selected account and named route. A different account or route, a rejected order, missing protection, unresolved position mismatch, risk limit or explicit emergency stop remains an independent failure. A native stop or restart still requires checking the account and outstanding markers. Never assume automatic adoption of orders.
 4. The minute check measures data coverage independently of connection status. Compare the first missing minute, count and surrounding timestamps with the Last export for that instrument.
 
@@ -49,7 +49,7 @@ The strategy cannot detect every missing tick. A jump over a full minute cancels
 
 ## Sim101 restart recovery
 
-Recovery is always enabled for the Sim101 order route. This is a local, same-day simulator safeguard. The simulated ledger uses this strategy's fills and modelled costs. AccountMonitor has a separate read-only balance history. There is no prop order route.
+Recovery is always enabled for the Sim101 order route. This safeguard uses local state across sessions on the same machine. The simulated ledger uses this strategy's fills and modelled costs. AccountMonitor has a separate read-only balance history. There is no prop order route.
 
 1. Start a fresh isolated simulator with no other trading activity before 07:00 Eastern. The first eligible tick opens or verifies the daily session. A fresh baseline at or after 09:30 is rejected. An incomplete morning can still leave too little NQ history to trade. Do not set an annual ID for Sim101.
 2. Set **Max losing trades per day (Sim101, 0 = unlimited)** before the first run. The default preserves the original portfolio. Set 1 to park after one net losing round trip. The daily dollar budget applies independently when enabled. Changing the count limit, profile, phase, expiry or named route cannot reset the same-day session.
@@ -58,6 +58,32 @@ Recovery is always enabled for the Sim101 order route. This is a local, same-day
 5. Check a losing stop followed by a flat restart under both a one-loss cap and the normal dollar limit. Verify a later eligible trade is permitted only when limits allow. Test stale and extra account executions on a disposable simulator. Never delete or reset recovery files to unlock a same-day trade. The stop helper cannot clear a loss lock or reconcile a damaged session.
 6. This does not establish broker-level recovery. For any future funded route require independent account history, balances, open orders and risk-floor reconciliation. Keep live orders disabled until tested in NinjaTrader.
 
+
+### EL-08C.3 · Carrying risk overnight
+
+The first eligible print records Baseline on a fresh installation, Recovered on a same-day restart or Carry after a verified earlier close. A new day resets daily counts, losses, submitted signals, execution fingerprints and signal history. Net, best close, best day, qualification and the derived trailing floor carry forward. Check Output for today's sizing ceiling before projected stop checks. For example, a $1,124 loss from the initial virtual balance leaves $876 of room. The next eligible evaluation trade is capped at one MNQ even after restarting the VPS.
+
+- Keep the same isolated account, named connection, plan, phase and count limit. A same-day contract change is blocked. A future pair must have an explicitly reviewed forward roll, a matching saved binding and a verified close. The current order class uses 03-27 only.
+- Keep the instance running through the flat Close. A previous date without a verified close blocks rollover even when the simulator appears flat. Confirm executions, working orders, net, high close, best day and qualification against the archived CSV and simulator history. Preserve the Safety folder including the lock. Moving the strategy to a different user folder without the ledger can look like a fresh install.
+- **Upgrade from C.2** can use a matching settled same-day snapshot. An older snapshot lacks proof of a completed close and blocks a new day. There is no automatic conversion of an unverified prior day. Keep the files for reconciliation. The first new-day baseline must precede 09:30 ET on both the event and platform clocks.
+
+### EL-08C.4 · Quote checks
+
+Sim101 requires NQ Last, the triggering MNQ Last and both MNQ bid and ask events within five seconds of the Eastern wall clock, allowing at most one second ahead. Keep the VPS clock synchronised. The original ten-second wait and two-second execution window still apply. The strategy rechecks the window just before sending. A logged Intent can therefore be followed by Skip without an order. Check Order and Fill for the actual outcome.
+
+An observed offline route clears the waiting signal and cached quote times. Fresh independent setups can trade again after the normal checks. Stale quotes block new entries only. Confirm the provider supplies timestamps and both quote events in EL-08D. Playback remains on recorded time.
+
+### EL-08C.5 · Session and expiry checks
+
+Sim101 checks both NinjaTrader ETH calendars once per Eastern date. Each must cover 07:00 through 16:05 ET, including a five-minute margin after the exit. A short, late-opening or unverified session blocks entries for the day. Calendar blocks are logged separately from a halt. Check the installed templates and any exceptional notices before each run.
+
+The 03-27 window is 14 December 2026 through 14 March 2027. Skip weekends and, as a conservative strategy choice, 24, 25 and 31 December 2026, 1 and 18 January and 15 February 2027. These exclusions include precautionary dates. On 15 March 2027 the expected pair changes to 06-27. Review the new fixed series and holiday dates before enabling a replacement. This build never switches contracts automatically.
+
+At 16:00 ET the Sim101 watchdog can request one time exit without another tick. It runs through NinjaScript, requires the strategy and platform to be responsive and needs an available route and matching exposure. If offline, check the simulator immediately. On reconnection the timer checks again. Verify TimeExit, the actual fill, sibling cancellations, Reconciled and one Close. An in-flight order, a platform failure or a stopped strategy can still require manual intervention. No close is guaranteed.
+
+References include [CME equity roll dates](https://www.cmegroup.com/trading/equity-index/rolldates.html), [CME holiday hours](https://www.cmegroup.com/trading-hours), [NinjaTrader session lookup](https://ninjatrader.com/support/helpGuides/nt8/getnextsession.htm) and [timer callbacks](https://ninjatrader.com/support/helpGuides/nt8/triggercustomevent.htm).
+
+The [Strategy Monitor proposal](Strategy-Monitor.md) is for later review. This build sends no dashboard data.
 
 ## Emergency stop and restart
 
