@@ -122,12 +122,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         public string entry;
         public List<string> Output=new List<string>();
         protected void SetStopLoss(string tag, CalculationMode mode,double value,bool simulated){stop=(int)value;}
-        protected void SetProfitTarget(string tag, CalculationMode mode,double value){target=(int)value;}
+        protected void SetProfitTarget(string tag, CalculationMode mode,double value){target=(int)value;if(delaySubmit)clock=clock.AddSeconds(3);}
         protected void EnterShort(int bip,int n,string tag){Submit(bip,n,tag,false);}
         protected void EnterLong(int bip,int n,string tag){Submit(bip,n,tag,true);}
         public Order nativeEntry;
         public readonly List<Order> brackets=new List<Order>();
-        public bool hold;
+        public bool hold,omitBid,omitAsk,delaySubmit;
         public DateTime clock=new DateTime(2026,12,14,9,40,10);
         public void Notify(Order o,OrderState state,int qty,double limit=0,double sl=0,int filled=0){
             o.OrderState=state;
@@ -205,9 +205,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             Instrument=BarsArray[i].Instrument;Times[i][0]=time;
             if(time.Minute%5==0 && time.Second==0)OnBarUpdate();
             var e=new MarketDataEventArgs{Time=time,Price=price*.25,MarketDataType=MarketDataType.Last,Volume=1,Instrument=Instrument};
-            OnMarketData(e);
-            e.MarketDataType=MarketDataType.Bid; e.Price=12; OnMarketData(e);
-            e.MarketDataType=MarketDataType.Ask; e.Price=42; OnMarketData(e);
+            if(!omitBid){e.MarketDataType=MarketDataType.Bid;e.Price=bid;OnMarketData(e);}
+            if(!omitAsk){e.MarketDataType=MarketDataType.Ask;e.Price=25000.25;OnMarketData(e);}
+            e.MarketDataType=MarketDataType.Last;e.Price=price*.25;OnMarketData(e);
             e.MarketDataType=MarketDataType.Last; e.Instrument=new Instrument{FullName="MES 03-27"}; OnMarketData(e);
         }
     }
@@ -487,6 +487,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     a.Tick(1,start.AddMinutes(m),px);a.Tick(0,start.AddMinutes(m),100000);
                 }
                 var due=start.AddMinutes(200).AddSeconds(10);
+                a.clock=due;
                 a.Tick(1,due,100000);a.Tick(0,due,100000);
                 string log=Finish(a);
                 if(mode=="open" || mode=="losscap" || mode=="dollar"){
@@ -505,7 +506,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                     int px=m==180?100100:m==190?100050:m==194?100020:100000;
                     budget.Tick(1,start.AddMinutes(m),px);budget.Tick(0,start.AddMinutes(m),100000);
                 }
-                budget.Tick(1,start.AddMinutes(200).AddSeconds(10),100000);
+                budget.clock=start.AddMinutes(200).AddSeconds(10);
+                budget.Tick(1,budget.clock,100000);
                 budget.Tick(0,start.AddMinutes(200).AddSeconds(10),100000);
                 string capLog=Finish(budget);
                 Check(exitPrice==25280 ? budget.orders==1 && capLog.Contains(",Intent,H qty=1") :
@@ -524,6 +526,39 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             a.clock=d.AddMinutes(160).AddSeconds(10);
             a.Tick(1,a.clock,100000);a.Tick(0,a.clock,100000);
+        }
+        static void FreshnessChecks(){
+            foreach(string mode in new[]{"backlog","future","bid","ask","deadline","submit","offline","nq"}){
+                var a=Configure(Sim);
+                SetupH(a);
+                a.omitBid=mode=="bid";a.omitAsk=mode=="ask";a.delaySubmit=mode=="submit";
+                if(mode=="offline"){
+                    a.Account.Connection.Status=ConnectionStatus.Disconnected;Pulse(a);
+                    a.Account.Connection.Status=ConnectionStatus.Connected;
+                }
+                a.clock=dueH.AddSeconds(mode=="backlog"?120:mode=="future"?-3:mode=="deadline"?3:mode=="nq"?2:0);
+                if(mode=="nq"){a.Tick(1,dueH.AddSeconds(-4),100000);a.Tick(0,dueH,100000);}
+                else Advance(a,0);
+                a.clock=dueH.AddSeconds(1);a.omitBid=a.omitAsk=a.delaySubmit=false;
+                Advance(a,1);
+                Check(a.orders==0,"Replayed entry "+mode);
+                // The next independent setup can still execute.
+                for(int m=161;m<=200;m++){
+                    int px=m==180?100100:m==190?100050:m==194?100020:100000;
+                    a.clock=start.AddMinutes(m);
+                    a.Tick(1,a.clock,px);a.Tick(0,a.clock,100000);
+                }
+                a.clock=a.clock.AddSeconds(10);
+                a.Tick(1,a.clock,100000);a.Tick(0,a.clock,100000);
+                string log=Finish(a);
+                Check(a.orders==1 && log.Contains(",Skip,H ") && !log.Contains(",Halt,") &&
+                    (mode!="submit" || log.Contains("before submission")),mode+log);
+            }
+            var replay=Start();
+            replay.omitBid=replay.omitAsk=true;replay.clock=start.AddYears(1);
+            string result=Trigger(replay);
+            Check(replay.orders==1,result);
+            Console.WriteLine("PASS: delayed, future and missing quotes, stale paired ticks, deadline, reconnect, fresh recovery and playback isolation");
         }
         static void OvernightChecks(){
             foreach(string mode in new[]{"continuous","restart","unfinished","route","phase","daily"}){
@@ -967,6 +1002,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             ExecutionChecks();
             RestartChecks();
             OvernightChecks();
+            FreshnessChecks();
             GapRecoveryChecks();
             MonitorChecks();
             LedgerChecks(path);

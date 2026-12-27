@@ -1,4 +1,4 @@
-// EdgeLab EL-08C.3. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// EdgeLab EL-08C.4. Frozen V6E.2 signals. MNQ 5-minute Last chart.
 // Only Playback101 and Sim101 can send simulated orders. Preflight and account monitoring never submit.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
@@ -780,6 +780,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         lease.CheckStop();
                         string problem=GateProblem();
                         if(problem==Unavailable){
+                            DropOfflineIdea(now);
                             if(lease.Pending)waitingForRoute=true;
                             return;
                         }
@@ -882,7 +883,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         void StopMonitor(string reason){
             halted=true;pending=null;
             try{Log(EasternNow(),"MonitorBlocked",reason);}catch(Exception){}
-            Print(Name+" | EL-08C.3 MONITOR BLOCKED | "+reason+" | NO ORDERS");
+            Print(Name+" | EL-08C.4 MONITOR BLOCKED | "+reason+" | NO ORDERS");
         }
         void StartMonitor(string dir){
             lock(monitorSync){
@@ -900,7 +901,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         boundAccount.Get(AccountItem.NetLiquidation,Currency.UsDollar),InitializeHistory);
                     string status=policy.Plan+" "+policy.Phase+" "+ledger.Summary();
                     Log(now,"MonitorStart",status);
-                    Print(Name+" | EL-08C.3 READ ONLY | "+status+" | NO ORDERS");
+                    Print(Name+" | EL-08C.4 READ ONLY | "+status+" | NO ORDERS");
                 }catch(Exception ex){StopMonitor(ex.Message);}
             }
         }
@@ -1022,7 +1023,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 AnnualReplayId=string.Empty;
                 FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=false;AllowStudyGaps=false;SimDailyLossCount=0;
-                Description="EL-08C.3 | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
+                Description="EL-08C.4 | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
                 Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research;
                 Phase=global::Ninjex.EdgeLab.Deployment.AccountPhase.Evaluation;
@@ -1069,7 +1070,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 boundConnection=Account==null?null:Account.Connection;
                 boundConnectionName=boundConnection==null || boundConnection.Options==null?null:boundConnection.Options.Name;
                 if(monitoring){
-                    Print(Name+" | EL-08C.3 monitor log | "+path);
+                    Print(Name+" | EL-08C.4 monitor log | "+path);
                     StartMonitor(dir);return;
                 }
                 string problem=GateProblem();
@@ -1093,10 +1094,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(problem!=null && lease!=null){lease.Dispose();lease=null;}
                 armed=problem==null;
                 Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+policy.Funded+" seconds="+WaitSeconds+
-                    " EL-08C.3 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
+                    " EL-08C.4 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
                     (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified+" first="+studyStart+" allowGaps="+allowStudyGaps+" incompleteDays="+annual.IncompleteDays)+
                     (armed?"":" reason="+problem));
-                Print(Name+" EL-08C.3 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+                Print(Name+" EL-08C.4 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
                 if(armed){
                     Print(Name+" | Emergency stop file | "+lease.StopPath);
                     watchdog=new System.Threading.Timer(QueueSafetyCheck,null,250,250);
@@ -1198,8 +1199,29 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }catch(Exception ex){StopMonitor(ex.Message);}
             }
         }
+        DateTime bidAt,askAt;
+        static bool Recent(DateTime now,DateTime sample){
+            double age=(now-sample).TotalSeconds;
+            return age>=-1 && age<=5;
+        }
+        string EntryClockProblem(DateTime trigger){
+            if(!simClock)return null;
+            DateTime now=EasternNow();
+            if(now.Date!=day || !Recent(now,trigger))return "MNQ Last stale or clock skew";
+            if(!Recent(now,lastNQ))return "NQ Last stale or clock skew";
+            if(!Recent(now,bidAt) || !Recent(now,askAt))return "MNQ bid or ask stale or unavailable";
+            if(now>due.AddSeconds(2))return "Entry deadline elapsed";
+            return null;
+        }
+        void DropOfflineIdea(DateTime now){
+            if(!simClock)return;
+            bidAt=askAt=DateTime.MinValue;
+            if(pending==null)return;
+            Log(now,"Skip",pending.Key+" "+Unavailable);
+            pending=null;
+        }
         void ProcessMarketData(MarketDataEventArgs update){
-            if(update.MarketDataType!=MarketDataType.Last || State!=State.Realtime ||
+            if(State!=State.Realtime ||
                 halted || writer==null || update.Instrument==null)return;
             int series;
             if(object.ReferenceEquals(update.Instrument,BarsArray[0].Instrument))series=0;
@@ -1208,6 +1230,13 @@ namespace NinjaTrader.NinjaScript.Strategies
             else if(update.Instrument.FullName=="NQ "+Expiry)series=1;
             else return;
             DateTime t=update.Time;
+            if(update.MarketDataType!=MarketDataType.Last){
+                if(armed && simClock && series==0){
+                    if(update.MarketDataType==MarketDataType.Bid)bidAt=update.Price>0?t:DateTime.MinValue;
+                    if(update.MarketDataType==MarketDataType.Ask)askAt=update.Price>0?t:DateTime.MinValue;
+                }
+                return;
+            }
             int minute=t.Hour*60+t.Minute-420;
             bool exposed=open>0 || requested>0 || closing;
             // Ignore idle ETH ticks before touching either clock. Only MNQ can
@@ -1227,7 +1256,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(armed && lease!=null && lease.Pending){
                     Supervise(SafetyTime(t));
                     if(halted)return;
-                    if(simClock && series==0){lastMark=EasternNow();staleWarning=false;}
+                    if(simClock && series==0 && Recent(EasternNow(),t)){lastMark=t;staleWarning=false;}
                 }
                 if(armed && exposed && t>=gateAt){
                     string problem=GateProblem();
@@ -1358,6 +1387,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         Log(t,"Skip","Parked or busy "+idea.Key);return;
                     }
                     pending=idea;due=confirmed.AddSeconds(WaitSeconds);
+                    if(armed && simClock && GateProblem()==Unavailable)DropOfflineIdea(t);
                     return;
                 }
 
@@ -1376,6 +1406,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 if(CurrentBars[0]<BarsRequiredToTrade || CurrentBars[1]<BarsRequiredToTrade){
                     Log(t,"Skip","Bars not ready");return;
+                }
+                if(armed && simClock){
+                    string stale=EntryClockProblem(t);
+                    if(stale!=null){Log(t,"Skip",next.Key+" "+stale);return;}
                 }
                 double bid=GetCurrentBid(0),ask=GetCurrentAsk(0);
                 if(!(bid>0 && ask>bid)){Log(t,"Skip","No MNQ quote "+next.Key);return;}
@@ -1416,10 +1450,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(!armed || halted)return;
                 lease.CheckStop();
                 string finalIssue=GateProblem();
-                if(finalIssue==Unavailable){
+                // Disk sync, risk checks and bracket configuration can consume the entry window.
+                string expired=EntryClockProblem(t);
+                if(finalIssue==Unavailable || (finalIssue==null && expired!=null)){
                     // EnterLong/EnterShort has not been called. No native order exists.
                     requested=0;SaveSession(true);lease.ConfirmFlat();
-                    Log(t,"Skip",next.Key+" "+Unavailable+" before submission");return;
+                    Log(t,"Skip",next.Key+" "+(finalIssue??expired)+" before submission");return;
                 }
                 if(finalIssue!=null || !AccountFlat()){Fault(t,"Simulator changed during submission");return;}
                 if(q>0)EnterLong(0,qty,tag);else EnterShort(0,qty,tag);
