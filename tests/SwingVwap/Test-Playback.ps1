@@ -516,6 +516,70 @@ namespace NinjaTrader.NinjaScript.Strategies
             Check(Finish(late).Contains("No Sim101 baseline"),"Unverified fresh session");
             Console.WriteLine("PASS: Sim101 restart after a loss, independent count and dollar limits, allowed next trade, missing or inconsistent state and fills");
         }
+        static void Morning(NinjexSwingVwapPortfolio a,DateTime d){
+            for(int m=0;m<=160;m++){
+                a.clock=d.AddMinutes(m);
+                int px=m==140?100100:m==150?100050:m==154?100020:100000;
+                a.Tick(1,a.clock,px);a.Tick(0,a.clock,100000);
+            }
+            a.clock=d.AddMinutes(160).AddSeconds(10);
+            a.Tick(1,a.clock,100000);a.Tick(0,a.clock,100000);
+        }
+        static void OvernightChecks(){
+            foreach(string mode in new[]{"continuous","restart","unfinished","route","phase","daily"}){
+                var a=Configure(x=>{Sim(x);x.SimDailyLossCount=1;});
+                SetupH(a);Advance(a,0);
+                a.Notify(a.brackets[0],OrderState.Filled,2,0,25020,2);
+                a.Notify(a.brackets[1],OrderState.Cancelled,2);
+                a.Fill(a.brackets[0],"loss",2,mode=="daily"?25299:25280);
+                a.entry=null;Advance(a,1);
+                if(mode!="unfinished"){
+                    a.clock=start.AddHours(9);a.Tick(0,a.clock,100000);
+                }
+                if(mode!="continuous"){
+                    var acc=a.Account;
+                    string before=Finish(a,true);
+                    Check(before.Contains(",Park,") && before.Contains(",Close,")==(mode!="unfinished"),before);
+                    a=Configure(x=>{
+                        Sim(x);x.Account=acc;x.SimDailyLossCount=1;
+                        if(mode=="route")acc.Connection.Options.Name="Other";
+                        if(mode=="phase")x.Phase=AccountPhase.Funded;
+                    });
+                }
+                Morning(a,start.AddDays(1));
+                string log=Finish(a);
+                if(mode=="continuous" || mode=="restart" || mode=="daily")
+                    Check(log.Contains(",Carry,Sim101 trades=0 wins=0 losses=0 today=0.00 parked=False") &&
+                        log.Contains(mode=="daily"?"-1200,0,800":"-1124,0,876") &&
+                        log.Contains(",Intent,H qty=1") && a.Position.Quantity==1 && !log.Contains(",Halt,"),mode+log);
+                else Check(a.orders==0 && log.Contains(",Halt,"),mode+log);
+            }
+            // Three equal winning days qualify. Further entries must remain locked after a restart.
+            var win=Configure(Sim);
+            for(int i=0;i<4;i++){
+                var d=start.AddDays(i);
+                Morning(win,d);
+                if(i==3){
+                    var blocked=Finish(win);
+                    Check(win.orders==0 && blocked.Contains("Evaluation completed") &&
+                        blocked.Contains("floor=100.00 bestDay=1000.00 qualified=True"),blocked);
+                    break;
+                }
+                win.Notify(win.brackets[1],OrderState.Filled,2,24749,0,2);
+                win.Notify(win.brackets[0],OrderState.Cancelled,2);
+                win.Fill(win.brackets[1],"win"+i,2,24749);win.entry=null;
+                win.clock=d.AddHours(9);win.Tick(0,win.clock,100000);
+                var acc=win.Account;
+                var log=Finish(win,true);
+                Check(log.Contains(",Close,") && !log.Contains(",Halt,"),log);
+                win=Configure(x=>{Sim(x);x.Account=acc;});
+            }
+            var roll=new DateTime(2027,3,15);
+            Check(SimSchedule.CanRoll("03-27",roll.AddDays(-3),"06-27",roll) &&
+                !SimSchedule.CanRoll("03-27",roll.AddDays(-4),"06-27",roll.AddDays(-3)) &&
+                !SimSchedule.CanRoll("06-27",roll,"03-27",roll.AddDays(1)),"Roll direction and window");
+            Console.WriteLine("PASS: overnight continuity, daily reset, one MNQ after restart, qualification, identity, incomplete close and rollover");
+        }
         static void GapRecoveryChecks(){
             DateTime d=AnnualPlayback.First.AddHours(7);
             Action<NinjexSwingVwapPortfolio> allow=a=>a.AllowStudyGaps=true;
@@ -902,6 +966,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             DeploymentChecks();
             ExecutionChecks();
             RestartChecks();
+            OvernightChecks();
             GapRecoveryChecks();
             MonitorChecks();
             LedgerChecks(path);

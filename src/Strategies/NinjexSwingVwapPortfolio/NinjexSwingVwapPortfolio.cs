@@ -1,4 +1,4 @@
-// EdgeLab EL-08C.2. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// EdgeLab EL-08C.3. Frozen V6E.2 signals. MNQ 5-minute Last chart.
 // Only Playback101 and Sim101 can send simulated orders. Preflight and account monitoring never submit.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
@@ -127,6 +127,19 @@ namespace Ninjex.EdgeLab.Deployment
     public enum AccountPlan { V6Research, LucidFlex50KDaily1200, LucidFlex50KNoDailyLimit }
     public enum AccountPhase { Evaluation, Funded }
     public enum ReplayStart { Dec31_2025, Dec30_2025, Jan02_2026 }
+
+    // The saved account history may cross a verified roll only between flat sessions.
+    public static class SimSchedule
+    {
+        public static string Contract(DateTime date){
+            if(date.Date>=new DateTime(2026,12,14) && date.Date<new DateTime(2027,3,15))return "03-27";
+            if(date.Date>=new DateTime(2027,3,15) && date.Date<new DateTime(2027,6,14))return "06-27";
+            return null;
+        }
+        public static bool CanRoll(string previous,DateTime from,string next,DateTime to){
+            return from.Date<to.Date && previous=="03-27" && next=="06-27" && Contract(from)==previous && Contract(to)==next;
+        }
+    }
 
     // Virtual budgets for an isolated run or linked Playback101 study. Never authorizes a broker account.
     public sealed class SessionPolicy
@@ -561,13 +574,18 @@ namespace NinjaTrader.NinjaScript.Strategies
         System.Threading.Timer watchdog;
         int queued;
         DateTime uncovered,settling,lastMark,positionDrift;
-        // Same-day recovery is mandatory on the isolated Sim101 order route.
+        // Multi-day recovery is mandatory on the isolated Sim101 order route.
         // The simulator lease serializes writers across charts and expiries.
         [NinjaScriptProperty]
         [Display(Name="Max losing trades per day (Sim101, 0 = unlimited)", GroupName="EdgeLab deployment", Order=7)]
         public int SimDailyLossCount {get;set;}
 
         string recoveryFile, recoveryBinding;
+        string SessionBinding(string contract){
+            // Preserve the old identity for validated same-day upgrades.
+            return global::Ninjex.EdgeLab.Deployment.AccountLedger.Digest(
+                "EL08C2|Sim101|"+boundConnectionName+"|"+contract+"|"+policy.Plan+"|"+policy.Phase+"|"+lossCap);
+        }
         bool simReady;
         int simTrades,simWins,simLosses,lossCap,discardThrough=-1;
         double priorTradeNet;
@@ -600,9 +618,9 @@ namespace NinjaTrader.NinjaScript.Strategies
         void SaveSession(bool settled){
             if(!simReady)return;
             // Store only completed minutes. Never replay a historical signal as an order.
-            string row=string.Format(inv,"{0}|{1:yyyyMMdd}|{2}|{3:R}|{4:R}|{5:R}|{6:R}|{7}|{8}|{9}|{10}|{11}|{12}|{13}|{14}|{15}|{16}",
+            string row=string.Format(inv,"{0}|{1:yyyyMMdd}|{2}|{3:R}|{4:R}|{5:R}|{6:R}|{7}|{8}|{9}|{10}|{11}|{12}|{13}|{14}|{15}|{16}|{17}|{18}",
                 recoveryBinding,day,settled,net,starting,bestClose,bestDay,parked,qualified,simTrades,simWins,simLosses,
-                string.Join(",",submitted),string.Join(",",simFills),string.Join(";",history),activeMinute,mnqMinute);
+                string.Join(",",submitted),string.Join(",",simFills),string.Join(";",history),activeMinute,mnqMinute,Expiry,closedDay);
             string temp=recoveryFile+".pending";
             byte[] data=System.Text.Encoding.UTF8.GetBytes(row+"|"+global::Ninjex.EdgeLab.Deployment.AccountLedger.Digest(row));
             using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
@@ -616,23 +634,35 @@ namespace NinjaTrader.NinjaScript.Strategies
             if(lossCap<0 || lease==null || lease.Pending || !AccountFlat() || string.IsNullOrWhiteSpace(boundConnectionName))
                 throw new InvalidDataException("Check Sim101 plan, route, pending orders and exposure before recovery");
             recoveryFile=Path.Combine(Path.GetDirectoryName(lease.StopPath),"Sim101.session");
-            recoveryBinding=global::Ninjex.EdgeLab.Deployment.AccountLedger.Digest(
-                "EL08C2|Sim101|"+boundConnectionName+"|"+Expiry+"|"+policy.Plan+"|"+policy.Phase+"|"+lossCap);
+            recoveryBinding=SessionBinding(Expiry);
             simFills.Clear();submitted.Clear();history.Clear();executions.Clear();
             simTrades=simWins=simLosses=0;discardThrough=-1;
             if(File.Exists(recoveryFile+".pending"))throw new InvalidDataException("Interrupted Sim101 session save");
-            bool restored=false;
+            bool restored=false,carried=false;
             if(File.Exists(recoveryFile)){
                 string[] r=File.ReadAllText(recoveryFile).Split('|');
-                if(r.Length!=18 || global::Ninjex.EdgeLab.Deployment.AccountLedger.Digest(string.Join("|",r,0,17))!=r[17])
+                bool legacy=r.Length==18;
+                int end=r.Length-1;
+                if((!legacy && r.Length!=20) || global::Ninjex.EdgeLab.Deployment.AccountLedger.Digest(string.Join("|",r,0,end))!=r[end])
                     throw new InvalidDataException("Damaged Sim101 session");
                 DateTime saved=DateTime.ParseExact(r[1],"yyyyMMdd",inv);
                 if(!bool.Parse(r[2]) || saved>day)throw new InvalidDataException("Unresolved or future Sim101 session");
-                if(saved==day){
-                    if(r[0]!=recoveryBinding)throw new InvalidDataException("Same-day Sim101 profile, contract or route changed");
-                    net=double.Parse(r[3],inv);starting=double.Parse(r[4],inv);
-                    bestClose=double.Parse(r[5],inv);bestDay=double.Parse(r[6],inv);
-                    parked=bool.Parse(r[7]);qualified=bool.Parse(r[8]);
+                string previous=legacy?Expiry:r[17];
+                if(r[0]!=SessionBinding(previous))throw new InvalidDataException("Sim101 profile, loss cap or route changed");
+                bool complete=!legacy && bool.Parse(r[18]);
+                net=double.Parse(r[3],inv);bestClose=double.Parse(r[5],inv);bestDay=double.Parse(r[6],inv);
+                qualified=bool.Parse(r[8]);
+                if(!(Room()>0) || double.IsInfinity(net) || !(bestClose>=0) || !(bestDay>=0) ||
+                    double.IsInfinity(bestClose) || double.IsInfinity(bestDay))
+                    throw new InvalidDataException("Invalid Sim101 risk history");
+                if(saved<day){
+                    if(!complete || bestClose<net)throw new InvalidDataException("Previous Sim101 close unverified. Reconcile before trading");
+                    if(previous!=Expiry && !global::Ninjex.EdgeLab.Deployment.SimSchedule.CanRoll(previous,saved,Expiry,day))
+                        throw new InvalidDataException("Unverified Sim101 rollover");
+                    starting=net;carried=true;
+                }else{
+                    if(previous!=Expiry || complete)throw new InvalidDataException("Sim101 contract changed or day already closed");
+                    starting=double.Parse(r[4],inv);parked=bool.Parse(r[7]);
                     simTrades=int.Parse(r[9],inv);simWins=int.Parse(r[10],inv);simLosses=int.Parse(r[11],inv);
                     if(r[12].Length>0)foreach(string k in r[12].Split(','))submitted.Add(k);
                     if(r[13].Length>0)foreach(string k in r[13].Split(','))simFills.Add(k);
@@ -662,7 +692,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             if(!restored)SaveSession(true);
             string summary=string.Format(inv,"Sim101 trades={0} wins={1} losses={2} today={3:F2} parked={4} fills={5}",
                 simTrades,simWins,simLosses,net-starting,parked,simFills.Count);
-            Log(t,restored?"Recovered":"Baseline",summary);
+            Log(t,restored?"Recovered":carried?"Carry":"Baseline",summary+
+                string.Format(inv," floor={0:F2} bestDay={1:F2} qualified={2}",Rules.Floor(bestClose),bestDay,qualified));
             Print(Name+" | "+(restored?"Recovered ":"Baseline ")+summary);
         }
 
@@ -851,7 +882,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         void StopMonitor(string reason){
             halted=true;pending=null;
             try{Log(EasternNow(),"MonitorBlocked",reason);}catch(Exception){}
-            Print(Name+" | EL-08C.2 MONITOR BLOCKED | "+reason+" | NO ORDERS");
+            Print(Name+" | EL-08C.3 MONITOR BLOCKED | "+reason+" | NO ORDERS");
         }
         void StartMonitor(string dir){
             lock(monitorSync){
@@ -869,7 +900,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         boundAccount.Get(AccountItem.NetLiquidation,Currency.UsDollar),InitializeHistory);
                     string status=policy.Plan+" "+policy.Phase+" "+ledger.Summary();
                     Log(now,"MonitorStart",status);
-                    Print(Name+" | EL-08C.2 READ ONLY | "+status+" | NO ORDERS");
+                    Print(Name+" | EL-08C.3 READ ONLY | "+status+" | NO ORDERS");
                 }catch(Exception ex){StopMonitor(ex.Message);}
             }
         }
@@ -991,7 +1022,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 AnnualReplayId=string.Empty;
                 FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=false;AllowStudyGaps=false;SimDailyLossCount=0;
-                Description="EL-08C.2 | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
+                Description="EL-08C.3 | V6 Control | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
                 Mode=global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=global::Ninjex.EdgeLab.Deployment.AccountPlan.V6Research;
                 Phase=global::Ninjex.EdgeLab.Deployment.AccountPhase.Evaluation;
@@ -1038,7 +1069,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 boundConnection=Account==null?null:Account.Connection;
                 boundConnectionName=boundConnection==null || boundConnection.Options==null?null:boundConnection.Options.Name;
                 if(monitoring){
-                    Print(Name+" | EL-08C.2 monitor log | "+path);
+                    Print(Name+" | EL-08C.3 monitor log | "+path);
                     StartMonitor(dir);return;
                 }
                 string problem=GateProblem();
@@ -1062,10 +1093,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(problem!=null && lease!=null){lease.Dispose();lease=null;}
                 armed=problem==null;
                 Log(DateTime.MinValue,armed?"Armed":"Observe",Models+" "+Rules.Names[Policy]+" Funded="+policy.Funded+" seconds="+WaitSeconds+
-                    " EL-08C.2 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
+                    " EL-08C.3 mode="+route+" profile="+policy.Plan+" virtual account only continue="+keepTrading+
                     (annual==null?"":" study="+studyId+" next="+annual.Next.ToString("yyyyMMdd",inv)+" qualified="+qualified+" first="+studyStart+" allowGaps="+allowStudyGaps+" incompleteDays="+annual.IncompleteDays)+
                     (armed?"":" reason="+problem));
-                Print(Name+" EL-08C.2 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
+                Print(Name+" EL-08C.3 | "+policy.Plan+" "+policy.Phase+" | "+(armed?route+" simulated orders":"Observe only - "+problem)+" | "+path);
                 if(armed){
                     Print(Name+" | Emergency stop file | "+lease.StopPath);
                     watchdog=new System.Threading.Timer(QueueSafetyCheck,null,250,250);
