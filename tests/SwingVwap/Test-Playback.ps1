@@ -247,11 +247,12 @@ namespace NinjaTrader.NinjaScript.Strategies
     }
     public static class PlaybackTests {
         static readonly DateTime start=new DateTime(2026,12,14,7,0,0);
-        static NinjexSwingVwapPortfolio Start(bool enable=true,string account="Playback101"){
+        static NinjexSwingVwapPortfolio Start(bool enable=true,string account="Playback101",string blueprint=null){
             Connection.PlaybackConnection=new Connection();
             var a=new NinjexSwingVwapPortfolio();
             a.CurrentBars=new int[]{99,99};
             a.Change(State.SetDefaults);
+            if(blueprint!=null)a.Blueprint=blueprint;
             a.Change(State.Configure);
             a.Change(State.DataLoaded);
             a.EnablePlaybackOrders=enable;
@@ -1214,8 +1215,148 @@ namespace NinjaTrader.NinjaScript.Strategies
             Check(Finish(Segment("03-27","FullYear")).Contains("already completed"),"No rerun under completed ID");
             Console.WriteLine("PASS: 247 synthetic sessions, five expiry pairs, qualification, recovery, rejected gaps and profile changes");
         }
-        public static void Run(string path){
+        static byte[] Envelope(string body){
+            return System.Text.Encoding.UTF8.GetBytes("{\"blueprint\":"+body+",\"sha256\":\""+
+                AccountLedger.Digest(body).ToLowerInvariant()+"\"}\n");
+        }
+        static void Invalid(byte[] data){
+            try{new V6Blueprint(data);}
+            catch(InvalidDataException){return;}
+            catch(System.Text.DecoderFallbackException){return;}
+            throw new Exception("Invalid blueprint accepted");
+        }
+        static void BlueprintChecks(string fixtures){
+            byte[] one=File.ReadAllBytes(Path.Combine(fixtures,"BP-0001.elblueprint"));
+            byte[] two=File.ReadAllBytes(Path.Combine(fixtures,"BP-0002.elblueprint"));
+            var control=new V6Blueprint(one);
+            var custom=new V6Blueprint(two);
+            Check(control.Digest=="bae123ffa28d2f7c3a70542bc8320869fd75ff8ff46a1e49e37d979223b7f902" &&
+                custom.Digest=="297c336c330ca735945910370e5ef725981b8ba9cee4d3e8f37162928b284fc4","Dashboard fixture changed");
+            int i=0;
+            foreach(string key in new[]{"H","COpen","CMid","D","E"}){
+                foreach(int side in new[]{1,-1})foreach(int distance in new[]{-20,12,85,190,225}){
+                    int pivot=100000-side*distance;
+                    int risk=Rules.Risk(key,side,100000,pivot);
+                    Check(control.Risk(key,side,100000,pivot)==risk && control.Target(key,risk)==Rules.Target(key,risk),"Control "+key);
+                    Check(custom.Risk(key,side,100000,pivot)==Math.Max(200,distance+12),"Custom swing "+key);
+                }
+                Check(custom.Target(key,201)==new[]{302,342,322,222,503}[i++],"Custom ceiling "+key);
+            }
+            Check(custom.Target("E",10000000)==25000000,"Wide target intermediate");
+            string text=System.Text.Encoding.UTF8.GetString(two);
+            string body=text.Substring(13,text.IndexOf(",\"sha256\"",StringComparison.Ordinal)-13);
+            foreach(string bad in new[]{
+                body.Replace("research","live"),body.Replace("v6/1","v6/2"),body.Replace("ELBP1","ELBP2"),
+                body.Replace("\"revision\":1","\"revision\":1,\"revision\":2"),body.Replace("\"revision\":1","\"revision\":2147483648"),
+                body.Replace("\"studyId\":2","\"studyId\":02"),body.Replace("BP-0002","BP-abc"),
+                body.Replace("200,","200,\"qty\":1,"),body.Replace("true","false"),body.Replace("true","1"),
+                body.Replace("CMid","COpen"),body.Replace("swing\"","fixed\""),body.Replace("\"Custom\"","\"Control\""),
+                body.Replace("delaySeconds\":10","delaySeconds\":6"),body.Replace("200,","10001,"),
+                body.Replace("150}","9}"),body.Replace("150}","2001}"),body.Replace("V6 Custom"," V6 Custom"),
+                body.Replace("V6 Custom","V6\u200bCustom"),body.Replace("V6 Custom","V6\\u0020Custom"),
+                body.Replace(",\"plan\"",", \"plan\""),body.Replace("V6 Custom",new string('a',81))
+            }){
+                Check(bad!=body,"Invalid test vector");
+                Invalid(Envelope(bad)); // Recomputed checksum must not hide invalid content.
+            }
+            Invalid(new byte[8193]);Invalid(new byte[]{0xc0,0xaf});
+            foreach(string bad in new[]{"\ufeff"+text,text.TrimEnd(),text+"\n",text.Replace("\n","\r\n"),text.Replace("V6 Custom","Other")})
+                Invalid(System.Text.Encoding.UTF8.GetBytes(bad));
+            Check(new V6Blueprint(Envelope(body.Replace("V6 Custom","W\\\"\\\\\U0001F31F"))).Name=="W\"\\\U0001F31F 200","Unicode label");
+            Console.WriteLine("PASS: dashboard ELBP1 vectors, both directions, all five brackets, ceiling and malformed inputs");
+
+            var prop=System.ComponentModel.TypeDescriptor.GetProperties(typeof(NinjexSwingVwapPortfolioAnnual))["Blueprint"];
+            var menu=prop.Converter;
+            Check(menu.GetStandardValuesSupported() && menu.GetStandardValuesExclusive() &&
+                menu.GetStandardValues().Count==1,"Built-in dropdown");
+            string root=BlueprintCatalog.Folder;
+            string first=Path.Combine(root,"renamed.elblueprint"),second=Path.Combine(root,"two.elblueprint"),
+                other=Path.Combine(root,"copy.elblueprint");
+            File.WriteAllBytes(first,one);File.WriteAllBytes(second,two);File.WriteAllBytes(other,two);
+            File.WriteAllText(Path.Combine(root,"invalid.elblueprint"),"not valid");
+            var choices=new List<string>();
+            foreach(string s in menu.GetStandardValues())choices.Add(s);
+            Check(choices.Count==3 && choices[0]==V6Blueprint.BuiltIn && choices[1]==control.Selection && choices[2]==custom.Selection &&
+                (string)menu.ConvertFromInvariantString(menu.ConvertToInvariantString(custom.Selection))==custom.Selection,"Template pin");
+            byte[] changed=Envelope(body.Replace("V6 Custom","Different"));
+            File.WriteAllBytes(other,changed);
+            Check(menu.GetStandardValues().Count==2,"Ambiguous revision");
+            Action<string> rejected=selection=>{
+                try{Start(blueprint:selection);}
+                catch(InvalidDataException ex){Check(ex.Message.Contains("Selected blueprint"),ex.Message);return;}
+                throw new Exception("Invalid selection started");
+            };
+            rejected(custom.Selection);rejected("");rejected(second);
+            File.Delete(second);
+            rejected(custom.Selection); // Even one self-consistent replacement is not a match.
+            File.Delete(other);
+            rejected(custom.Selection);
+            File.WriteAllBytes(second,two);
+            var a=Start(blueprint:custom.Selection);
+            string log=Trigger(a,x=>File.WriteAllBytes(second,changed));
+            Check(a.orders==0 && log.Contains(",Halt,") && !log.Contains(",Intent,"),log);
+            File.WriteAllBytes(second,two);
+            a=Start(blueprint:custom.Selection);
+            log=Trigger(a,x=>x.Blueprint=V6Blueprint.BuiltIn);
+            Check(a.orders==0 && log.Contains("Blueprint selection changed"),log);
+            foreach(var route in new[]{ExecutionRoute.Sim101,ExecutionRoute.PropPreflight,ExecutionRoute.AccountMonitor}){
+                bool denied=false;
+                try{Configure(x=>{x.Mode=route;x.Blueprint=custom.Selection;x.EnableSimOrders=true;});}
+                catch(InvalidOperationException ex){denied=ex.Message.Contains("Research blueprints require");}
+                Check(denied,"External route "+route);
+            }
+            a=Configure(x=>x.Blueprint=custom.Selection);
+            log=Trigger(a);
+            Check(a.orders==0 && log.Contains(",Preview,") && log.Contains("riskTicks=200 targetTicks=300"),log);
+            Console.WriteLine("PASS: inherited dropdown, saved pin, renamed, duplicate, invalid, missing and replaced files, route isolation");
+
+            a=Start(blueprint:control.Selection);
+            SetupH(a);Advance(a,-5);Check(a.orders==0,"10s delay ignored");Advance(a,0);
+            Check(a.orders==1 && a.stop==80 && a.target==120,"Control bracket");
+            a.Tick(0,start.AddHours(9),100000);
+            log=Finish(a);Check(log.Contains(control.Pin) && !log.Contains(",Halt,"),log);
+            string alt=body.Replace("\"revision\":1","\"revision\":2").Replace("delaySeconds\":10","delaySeconds\":5")
+                .Replace("\"swing\"","\"fixed\"").Replace("200,","91,").Replace("12,","0,")
+                .Replace("\"r100\"","\"ticks\"").Replace("150}","131}");
+            File.WriteAllBytes(other,Envelope(alt));
+            var rev=new V6Blueprint(File.ReadAllBytes(other));
+            Check(menu.GetStandardValues().Count==4 && rev.Risk("H",-1,100000,100500)==91,"Distinct revision / fixed stop");
+            a=Start(blueprint:rev.Selection);
+            SetupH(a);Advance(a,-6);Check(a.orders==0,"Premature order");Advance(a,-5);
+            Check(a.orders==1 && a.stop==91 && a.target==131,"Fixed stop/target at 5s");
+            File.Delete(other);
+            a.Tick(0,start.AddHours(9),100000);
+            log=Finish(a);Check(log.Contains("EL6Time") && !log.Contains(",Halt,") && a.entry==null,"Exit after file removal "+log);
+            File.WriteAllBytes(other,Envelope(alt.Replace("\"H\",\"enabled\":true","\"H\",\"enabled\":false")));
+            a=Start(blueprint:new V6Blueprint(File.ReadAllBytes(other)).Selection);
+            log=Trigger(a);
+            Check(a.orders==0 && log.Contains("Disabled H"),log);
+            Console.WriteLine("PASS: simulated Control, 5 and 10 seconds, disabled model, fixed bracket and protected time exit after removal");
+
+            string id="BlueprintTest";
+            a=Segment("auto",id,x=>x.Blueprint=custom.Selection);
+            PairedDay(a,new DateTime(2025,12,30));
+            Check(a.orders==1 && a.stop==200 && a.target==300 && a.Output.Exists(x=>x.Contains("ELBP1-03-26-")),"Annual custom bracket or filename");
+            log=Finish(a);
+            Check(log.Contains(",Checkpoint,") && log.Contains(custom.Pin) && !log.Contains(",Halt,"),log);
+            foreach(string choice in new[]{V6Blueprint.BuiltIn,control.Selection}){
+                a=Segment("auto",id,x=>x.Blueprint=choice);
+                log=Finish(a);Check(log.Contains("Blueprint mismatch") && !log.Contains(",Armed,"),log);
+            }
+            a=Segment("auto",id,x=>x.Blueprint=custom.Selection);
+            log=Finish(a);Check(log.Contains(",Armed,") && log.Contains("next=20251231"),log);
+            a=Segment("auto","OldControl");
+            PairedDay(a,new DateTime(2025,12,30));Finish(a);
+            File.Delete(Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E","Annual","run-OldControl","blueprint.pin"));
+            a=Segment("auto","OldControl",x=>x.Blueprint=control.Selection);
+            log=Finish(a);Check(log.Contains("No matching blueprint pin"),log);
+            a=Segment("auto","OldControl");
+            log=Finish(a);Check(log.Contains(",Armed,") && log.Contains("next=20251231"),log);
+            Console.WriteLine("PASS: annual pin, same-file resume, changed selection blocked, legacy Control checkpoint retained");
+        }
+        public static void Run(string path,string fixtures){
             NinjaTrader.Core.Globals.UserDataDir=path;
+            BlueprintChecks(fixtures);
             DeploymentChecks();
             ExecutionChecks();
             RestartChecks();
@@ -1313,7 +1454,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 Add-Type -TypeDefinition ($source + [Environment]::NewLine + $doubles)
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("SwingVwap-" + [guid]::NewGuid())
 try {
-    [NinjaTrader.NinjaScript.Strategies.PlaybackTests]::Run($folder)
+    [NinjaTrader.NinjaScript.Strategies.PlaybackTests]::Run($folder,(Join-Path $PSScriptRoot 'Blueprints'))
     $control = Join-Path $PSScriptRoot 'Set-SimulatorStop.ps1'
     $options = @{ Account='Playback101'; UserDataDir=$folder }
     $status = & $control @options -Action Stop -WarningAction SilentlyContinue
