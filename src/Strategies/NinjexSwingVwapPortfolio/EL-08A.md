@@ -7,7 +7,7 @@ This build supports simulated orders only. The order router accepts Playback101 
 1. Disable the old strategy instance, confirm that positions and orders are clear, and back up the old file outside the NinjaScript source tree. Replace the existing NinjexSwingVwapPortfolio.cs. Install only one copy. Compile in NinjaTrader 8.
 2. Set the platform to Eastern time. Use the matching MNQ expiry, 5-minute Last bars, CME US Index Futures ETH, On bar close, WaitUntilFlat, strategy order quantity, StopCancelClose and Exit on session close disabled. Each strategy loads the matching NQ expiry. Both series must be available. The unsuffixed strategy uses 03-27.
 3. Select the routing account in NinjaTrader's native Account field. Select an execution mode under EdgeLab deployment. Old templates default to ObserveOnly if the mode is absent. Check both order permissions every time you load a template.
-4. Enable before 07:00 ET on a full session. Check NinjaScript Output for the selected profile, phase, permission result and log path. See [EL-08C.2](EL-08C.md) for short gaps, verified restarts and incomplete playback. Strict named playback requires both series every minute. Monitor simulated positions through the 16:00 ET exit and confirm the account is flat. Exclude shortened sessions.
+4. Enable before 07:00 ET on a full session. Check NinjaScript Output for the selected profile, phase, permission result and log path. See [EL-08C.5](EL-08C.md) for short gaps, verified restarts and incomplete playback. Strict named playback requires both series every minute. Monitor simulated positions through the 16:00 ET exit and confirm the account is flat. Exclude shortened sessions.
 5. Use an isolated simulator with no downstream copier. A simulator must never be a source of orders for real accounts during this test.
 
 | Execution mode | Native Account field | Permissions and expected result |
@@ -17,7 +17,7 @@ This build supports simulated orders only. The order router accepts Playback101 
 | Sim101 | Sim101 with a connected feed and Playback disconnected | Only Allow Sim101 orders on. Select a LucidFlex profile and phase. Check for simulated order acknowledgements. |
 | PropPreflight | The specific account being checked | Both off. Choose a LucidFlex profile and enter the exact account name in Expected account. Checks account match, connection, platform settings and primary MNQ exposure at startup. Never submits, cancels or flattens. |
 
-A mismatch at startup leaves the instance in observation mode. Correct the settings while disabled, then restart. A changed route, account object, connection name, profile or phase blocks subsequent entries. For EL-08C.1 see [the native connection settings](EL-08C.md#connection-settings-and-historical-gaps). A halt requires inspection of the simulator's positions and orders. A disconnected strategy cannot guarantee an exit.
+A mismatch at startup leaves the instance in observation mode. Correct the settings while disabled, then restart. A changed route, account object, connection name, profile or phase blocks subsequent entries. See [the native connection settings](EL-08C.md#connection-settings-and-historical-gaps). A halt requires inspection of the simulator's positions and orders. A disconnected strategy cannot guarantee an exit.
 
 ## Virtual account profiles
 
@@ -29,7 +29,7 @@ All profiles use the same V6 Control signals, 10-second delay and original brack
 
 Both LucidFlex profiles skip an entry if its estimated stop cost reaches either applicable limit. Cost per MNQ uses the stop distance plus two adverse ticks at $0.50 per tick, plus $2 round trip. No bracket is tightened. These checks cannot cap losses through gaps, delayed quotes, rejected orders or slippage. They can change later trade availability, so compare each profile independently in Playback.
 
-By default the LucidFlex evaluation stops taking entries after a qualifying close of at least $3,000 with the best day at most 40% of net. Funded is a separate manual phase. There is no automatic promotion or payout processing. Independent Playback101 runs start fresh on restart. Named annual studies reload the last complete virtual close under their selected data policy. EL-08C.2 also restores same-day Sim101 risk before entries. Only this instance's simulated fills and Last marks count. The strategy cannot determine actual account room or firm eligibility.
+By default the LucidFlex evaluation stops taking entries after a qualifying close of at least $3,000 with the best day at most 40% of net. Funded is a separate manual phase. There is no automatic promotion or payout processing. Independent Playback101 runs start fresh on restart. Named annual studies reload the last complete virtual close under their selected data policy. EL-08C.5 restores Sim101 risk within the day and across verified flat closes. The Sim101 budget uses the isolated strategy history and Last marks. The strategy cannot determine actual account room or firm eligibility.
 
 ## Annual paired historical playback
 

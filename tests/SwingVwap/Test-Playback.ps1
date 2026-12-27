@@ -79,7 +79,16 @@ namespace NinjaTrader.Data
     public enum BarsPeriodType { Minute, Tick }
     public enum MarketDataType { Last, Bid, Ask }
     public class BarsPeriod { public BarsPeriodType BarsPeriodType; public MarketDataType MarketDataType; public int Value = 5; }
-    public class TradingHours { public string Name = "CME US Index Futures ETH"; }
+    public class TradingHours { public string Name = "CME US Index Futures ETH"; public int endHour=17,startHour=0; }
+    public class SessionIterator {
+        readonly TradingHours hours;
+        public DateTime ActualSessionBegin,ActualSessionEnd;
+        public SessionIterator(Bars b){hours=b.TradingHours;}
+        public bool GetNextSession(DateTime t,bool includeEnd){
+            ActualSessionBegin=t.Date.AddHours(hours.startHour);ActualSessionEnd=t.Date.AddHours(hours.endHour);
+            return hours.endHour>0;
+        }
+    }
     public class Bars { public Instrument Instrument=new Instrument(); public TradingHours TradingHours = new TradingHours(); }
     public class MarketDataEventArgs { public Instrument Instrument; public long Volume; public DateTime Time; public double Price; public MarketDataType MarketDataType; }
 }
@@ -122,12 +131,14 @@ namespace NinjaTrader.NinjaScript.Strategies
         public string entry;
         public List<string> Output=new List<string>();
         protected void SetStopLoss(string tag, CalculationMode mode,double value,bool simulated){stop=(int)value;}
-        protected void SetProfitTarget(string tag, CalculationMode mode,double value){target=(int)value;}
+        protected void SetProfitTarget(string tag, CalculationMode mode,double value){target=(int)value;if(delaySubmit)clock=clock.AddSeconds(3);}
         protected void EnterShort(int bip,int n,string tag){Submit(bip,n,tag,false);}
         protected void EnterLong(int bip,int n,string tag){Submit(bip,n,tag,true);}
         public Order nativeEntry;
         public readonly List<Order> brackets=new List<Order>();
-        public bool hold;
+        public bool hold,omitBid,omitAsk,delaySubmit,holdClose;
+        public int exitRequests;
+        public void AcknowledgeExit(){CompleteClose(Position.Quantity,"EL6Time",entry);}
         public DateTime clock=new DateTime(2026,12,14,9,40,10);
         public void Notify(Order o,OrderState state,int qty,double limit=0,double sl=0,int filled=0){
             o.OrderState=state;
@@ -179,6 +190,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected void ExitShort(int bip,int n,string tag,string from){Close(n,tag,from);}
         protected void ExitLong(int bip,int n,string tag,string from){Close(n,tag,from);}
         void Close(int n,string tag,string from){
+            exitRequests++;
+            if(!holdClose)CompleteClose(n,tag,from);
+        }
+        void CompleteClose(int n,string tag,string from){
             if(entry!=from || Position.Quantity!=n)throw new Exception("Exit tag/qty");
             foreach(var leg in brackets)Notify(leg,OrderState.Cancelled,n);
             Fill(new Order{Name=tag,FromEntrySignal=from,OrderAction=Position.MarketPosition==MarketPosition.Short?
@@ -205,9 +220,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             Instrument=BarsArray[i].Instrument;Times[i][0]=time;
             if(time.Minute%5==0 && time.Second==0)OnBarUpdate();
             var e=new MarketDataEventArgs{Time=time,Price=price*.25,MarketDataType=MarketDataType.Last,Volume=1,Instrument=Instrument};
-            OnMarketData(e);
-            e.MarketDataType=MarketDataType.Bid; e.Price=12; OnMarketData(e);
-            e.MarketDataType=MarketDataType.Ask; e.Price=42; OnMarketData(e);
+            if(!omitBid){e.MarketDataType=MarketDataType.Bid;e.Price=bid;OnMarketData(e);}
+            if(!omitAsk){e.MarketDataType=MarketDataType.Ask;e.Price=25000.25;OnMarketData(e);}
+            e.MarketDataType=MarketDataType.Last;e.Price=price*.25;OnMarketData(e);
             e.MarketDataType=MarketDataType.Last; e.Instrument=new Instrument{FullName="MES 03-27"}; OnMarketData(e);
         }
     }
@@ -248,12 +263,15 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         // Construct a lower swing high above VWAP for H, confirmed at 09:40.
         static void SetupH(NinjexSwingVwapPortfolio a){
+            var endClock=a.clock;
             for(int m=0;m<=160;m++){
                 DateTime now=start.AddMinutes(m);
+                a.clock=now;
                 int price=m==140?100100:m==150?100050:m==154?100020:100000;
                 a.Tick(1,now,price);
                 a.Tick(0,now,100000);
             }
+            a.clock=endClock;
         }
         static NinjexSwingVwapPortfolio Configure(Action<NinjexSwingVwapPortfolio> set){
             Connection.PlaybackConnection=null;
@@ -487,6 +505,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     a.Tick(1,start.AddMinutes(m),px);a.Tick(0,start.AddMinutes(m),100000);
                 }
                 var due=start.AddMinutes(200).AddSeconds(10);
+                a.clock=due;
                 a.Tick(1,due,100000);a.Tick(0,due,100000);
                 string log=Finish(a);
                 if(mode=="open" || mode=="losscap" || mode=="dollar"){
@@ -505,7 +524,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                     int px=m==180?100100:m==190?100050:m==194?100020:100000;
                     budget.Tick(1,start.AddMinutes(m),px);budget.Tick(0,start.AddMinutes(m),100000);
                 }
-                budget.Tick(1,start.AddMinutes(200).AddSeconds(10),100000);
+                budget.clock=start.AddMinutes(200).AddSeconds(10);
+                budget.Tick(1,budget.clock,100000);
                 budget.Tick(0,start.AddMinutes(200).AddSeconds(10),100000);
                 string capLog=Finish(budget);
                 Check(exitPrice==25280 ? budget.orders==1 && capLog.Contains(",Intent,H qty=1") :
@@ -515,6 +535,160 @@ namespace NinjaTrader.NinjaScript.Strategies
             late.Tick(0,start.AddHours(3),100000);
             Check(Finish(late).Contains("No Sim101 baseline"),"Unverified fresh session");
             Console.WriteLine("PASS: Sim101 restart after a loss, independent count and dollar limits, allowed next trade, missing or inconsistent state and fills");
+        }
+        static void Morning(NinjexSwingVwapPortfolio a,DateTime d){
+            for(int m=0;m<=160;m++){
+                a.clock=d.AddMinutes(m);
+                int px=m==140?100100:m==150?100050:m==154?100020:100000;
+                a.Tick(1,a.clock,px);a.Tick(0,a.clock,100000);
+            }
+            a.clock=d.AddMinutes(160).AddSeconds(10);
+            a.Tick(1,a.clock,100000);a.Tick(0,a.clock,100000);
+        }
+        static void FreshnessChecks(){
+            foreach(string mode in new[]{"backlog","future","bid","ask","deadline","submit","offline","nq"}){
+                var a=Configure(Sim);
+                SetupH(a);
+                a.omitBid=mode=="bid";a.omitAsk=mode=="ask";a.delaySubmit=mode=="submit";
+                if(mode=="offline"){
+                    a.Account.Connection.Status=ConnectionStatus.Disconnected;Pulse(a);
+                    a.Account.Connection.Status=ConnectionStatus.Connected;
+                }
+                a.clock=dueH.AddSeconds(mode=="backlog"?120:mode=="future"?-3:mode=="deadline"?3:mode=="nq"?2:0);
+                if(mode=="nq"){a.Tick(1,dueH.AddSeconds(-4),100000);a.Tick(0,dueH,100000);}
+                else Advance(a,0);
+                a.clock=dueH.AddSeconds(1);a.omitBid=a.omitAsk=a.delaySubmit=false;
+                Advance(a,1);
+                Check(a.orders==0,"Replayed entry "+mode);
+                // The next independent setup can still execute.
+                for(int m=161;m<=200;m++){
+                    int px=m==180?100100:m==190?100050:m==194?100020:100000;
+                    a.clock=start.AddMinutes(m);
+                    a.Tick(1,a.clock,px);a.Tick(0,a.clock,100000);
+                }
+                a.clock=a.clock.AddSeconds(10);
+                a.Tick(1,a.clock,100000);a.Tick(0,a.clock,100000);
+                string log=Finish(a);
+                Check(a.orders==1 && log.Contains(",Skip,H ") && !log.Contains(",Halt,") &&
+                    (mode!="submit" || log.Contains("before submission")),mode+log);
+            }
+            var replay=Start();
+            replay.omitBid=replay.omitAsk=true;replay.clock=start.AddYears(1);
+            string result=Trigger(replay);
+            Check(replay.orders==1,result);
+            Console.WriteLine("PASS: delayed, future and missing quotes, stale paired ticks, deadline, reconnect, fresh recovery and playback isolation");
+        }
+        static void ScheduleChecks(){
+            foreach(var date in new[]{new DateTime(2026,12,13),new DateTime(2026,12,19),new DateTime(2026,12,24),
+                new DateTime(2026,12,25),new DateTime(2026,12,31),new DateTime(2027,1,1),new DateTime(2027,1,18),
+                new DateTime(2027,2,15),new DateTime(2027,3,15),new DateTime(2027,6,14)}){
+                var blocked=Configure(x=>{Sim(x);x.clock=date;});
+                Morning(blocked,date.AddHours(7));
+                string log=Finish(blocked);
+                Check(blocked.orders==0 && log.Contains("Entries blocked") && !log.Contains(",Baseline,") &&
+                    !log.Contains(",Halt,"),log);
+            }
+            foreach(int test in new[]{0,1,2,3}){
+                var blocked=Configure(x=>{
+                    Sim(x);
+                    if(test<2)x.BarsArray[test].TradingHours.endHour=13;
+                    if(test==2)x.BarsArray[1].TradingHours.startHour=8;
+                    if(test==3)x.BarsArray[0].TradingHours.endHour=0;
+                });
+                string log=Trigger(blocked);
+                Check(blocked.orders==0 && log.Contains("shortened or unverified"),log);
+            }
+            var monday=Configure(x=>{Sim(x);x.clock=new DateTime(2026,12,27);});
+            Morning(monday,new DateTime(2026,12,28,7,0,0));
+            string valid=Finish(monday);
+            Check(monday.orders==1 && monday.Output.Exists(x=>x.Contains("room=2000.00 max MNQ=2")),valid);
+            foreach(bool offline in new[]{false,true}){
+                var a=TimedSim(false);
+                a.clock=start.AddHours(9).AddSeconds(-1);Pulse(a);
+                Check(a.entry!=null,"Early time exit");
+                if(offline)a.Account.Connection.Status=ConnectionStatus.Disconnected;
+                a.clock=start.AddHours(9);Pulse(a);
+                if(offline){
+                    Check(a.entry!=null,"Blind close while offline");
+                    a.Account.Connection.Status=ConnectionStatus.Connected;
+                    a.clock=a.clock.AddSeconds(20);Pulse(a);
+                }
+                Check(a.entry==null && a.Position.Quantity==0,"Watchdog did not flatten");
+                Pulse(a);a.Tick(0,a.clock,100000);
+                string log=Finish(a);
+                Check(Occurrences(log,",Close,")==1 && Occurrences(log,",Fill,EL6Time")==1 &&
+                    log.Contains(",Reconciled,") && !log.Contains(",Halt,"),log);
+            }
+            var waiting=TimedSim(false);
+            waiting.holdClose=true;waiting.clock=start.AddHours(9);
+            Pulse(waiting);Pulse(waiting);waiting.Tick(0,waiting.clock,100000);
+            Check(waiting.exitRequests==1 && waiting.Position.Quantity==2,"Repeated or premature close");
+            waiting.AcknowledgeExit();Pulse(waiting);
+            string delayed=Finish(waiting);
+            Check(Occurrences(delayed,",Close,")==1 && !delayed.Contains(",Halt,"),delayed);
+            var staleStart=Configure(Sim);
+            staleStart.Tick(1,start,100000);
+            Check(Finish(staleStart).Contains("No Sim101 baseline"),"Stale morning tick created a baseline after 09:30");
+            var flat=Configure(Sim);
+            SetupH(flat);flat.clock=start.AddHours(9);Pulse(flat);Advance(flat,0);
+            string close=Finish(flat);
+            Check(flat.orders==0 && Occurrences(close,",Close,")==1 && !close.Contains(",Halt,"),close);
+            Console.WriteLine("PASS: holidays, expiry, both NT templates, weekend recovery, tickless exit, flat checkpoint and deferred close");
+        }
+        static void OvernightChecks(){
+            foreach(string mode in new[]{"continuous","restart","unfinished","route","phase","daily"}){
+                var a=Configure(x=>{Sim(x);x.SimDailyLossCount=1;});
+                SetupH(a);Advance(a,0);
+                a.Notify(a.brackets[0],OrderState.Filled,2,0,25020,2);
+                a.Notify(a.brackets[1],OrderState.Cancelled,2);
+                a.Fill(a.brackets[0],"loss",2,mode=="daily"?25299:25280);
+                a.entry=null;Advance(a,1);
+                if(mode!="unfinished"){
+                    a.clock=start.AddHours(9);a.Tick(0,a.clock,100000);
+                }
+                if(mode!="continuous"){
+                    var acc=a.Account;
+                    string before=Finish(a,true);
+                    Check(before.Contains(",Park,") && before.Contains(",Close,")==(mode!="unfinished"),before);
+                    a=Configure(x=>{
+                        Sim(x);x.Account=acc;x.SimDailyLossCount=1;
+                        if(mode=="route")acc.Connection.Options.Name="Other";
+                        if(mode=="phase")x.Phase=AccountPhase.Funded;
+                    });
+                }
+                Morning(a,start.AddDays(1));
+                string log=Finish(a);
+                if(mode=="continuous" || mode=="restart" || mode=="daily")
+                    Check(log.Contains(",Carry,Sim101 trades=0 wins=0 losses=0 today=0.00 parked=False") &&
+                        log.Contains(mode=="daily"?"-1200,0,800":"-1124,0,876") &&
+                        log.Contains(",Intent,H qty=1") && a.Position.Quantity==1 && !log.Contains(",Halt,"),mode+log);
+                else Check(a.orders==0 && log.Contains(",Halt,"),mode+log);
+            }
+            // Three equal winning days qualify. Further entries must remain locked after a restart.
+            var win=Configure(Sim);
+            for(int i=0;i<4;i++){
+                var d=start.AddDays(i);
+                Morning(win,d);
+                if(i==3){
+                    var blocked=Finish(win);
+                    Check(win.orders==0 && blocked.Contains("Evaluation completed") &&
+                        blocked.Contains("floor=100.00 bestDay=1000.00 qualified=True"),blocked);
+                    break;
+                }
+                win.Notify(win.brackets[1],OrderState.Filled,2,24749,0,2);
+                win.Notify(win.brackets[0],OrderState.Cancelled,2);
+                win.Fill(win.brackets[1],"win"+i,2,24749);win.entry=null;
+                win.clock=d.AddHours(9);win.Tick(0,win.clock,100000);
+                var acc=win.Account;
+                var log=Finish(win,true);
+                Check(log.Contains(",Close,") && !log.Contains(",Halt,"),log);
+                win=Configure(x=>{Sim(x);x.Account=acc;});
+            }
+            var roll=new DateTime(2027,3,15);
+            Check(SimSchedule.CanRoll("03-27",roll.AddDays(-3),"06-27",roll) &&
+                !SimSchedule.CanRoll("03-27",roll.AddDays(-4),"06-27",roll.AddDays(-3)) &&
+                !SimSchedule.CanRoll("06-27",roll,"03-27",roll.AddDays(1)),"Roll direction and window");
+            Console.WriteLine("PASS: overnight continuity, daily reset, one MNQ after restart, qualification, identity, incomplete close and rollover");
         }
         static void GapRecoveryChecks(){
             DateTime d=AnnualPlayback.First.AddHours(7);
@@ -672,6 +846,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             Pulse(a);Advance(a,2);
             Check(a.Position.Quantity==2 && a.orders==1,"Open exposure changed");
             a.Account.Connection.Status=ConnectionStatus.Disconnected;
+            a.clock=start.AddHours(9);
             a.Tick(0,start.AddHours(9),100000);
             Check(a.entry!=null,"Attempted time exit while unavailable");
             a.Account.Connection.Status=ConnectionStatus.Connected;
@@ -902,6 +1077,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             DeploymentChecks();
             ExecutionChecks();
             RestartChecks();
+            OvernightChecks();
+            FreshnessChecks();
+            ScheduleChecks();
             GapRecoveryChecks();
             MonitorChecks();
             LedgerChecks(path);
