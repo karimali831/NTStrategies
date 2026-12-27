@@ -7,7 +7,7 @@ This build supports simulated orders only. The order router accepts Playback101 
 1. Disable the old strategy instance, confirm that positions and orders are clear, and back up the old file outside the NinjaScript source tree. Replace the existing NinjexSwingVwapPortfolio.cs. Install only one copy. Compile in NinjaTrader 8.
 2. Set the platform to Eastern time. Use the matching MNQ expiry, 5-minute Last bars, CME US Index Futures ETH, On bar close, WaitUntilFlat, strategy order quantity, StopCancelClose and Exit on session close disabled. Each strategy loads the matching NQ expiry. Both series must be available. The unsuffixed strategy uses 03-27.
 3. Select the routing account in NinjaTrader's native Account field. Select an execution mode under EdgeLab deployment. Old templates default to ObserveOnly if the mode is absent. Check both order permissions every time you load a template.
-4. Enable before 07:00 ET on a full session. Check NinjaScript Output for the selected profile, phase, permission result and log path. See [EL-08C.5](EL-08C.md) for short gaps, verified restarts and incomplete playback. Strict named playback requires both series every minute. Monitor simulated positions through the 16:00 ET exit and confirm the account is flat. Exclude shortened sessions.
+4. Enable before 07:00 ET on a full session. Check NinjaScript Output for the selected profile, phase, permission result and log path. See [EL-08C.6](EL-08C.md) for short gaps, verified restarts and incomplete playback. Strict named playback requires both series every minute. Monitor simulated positions through the 16:00 ET exit and confirm the account is flat. Exclude shortened sessions.
 5. Use an isolated simulator with no downstream copier. A simulator must never be a source of orders for real accounts during this test.
 
 | Execution mode | Native Account field | Permissions and expected result |
@@ -33,7 +33,7 @@ By default the LucidFlex evaluation stops taking entries after a qualifying clos
 
 ## Annual paired historical playback
 
-The single .cs file includes five strategy choices. Each registers just one fixed secondary NQ series. There is no continuous-contract substitution. Use a separate playback segment for each row. No recompile is needed between rows.
+For **one unattended Playback101 run**, choose [NinjexSwingVwapPortfolioAnnual](EL-08C.md#automatic-annual-playback) on MNQ 03-26. The same file retains the five original single-pair strategies for manual segments and existing templates. The table shows which pair is used in either workflow. The unsuffixed strategy remains the current single-pair strategy. No recompile is needed between rows.
 
 | Strategy | MNQ primary and NQ secondary | First and last full session ET | Sessions |
 | --- | --- | --- | ---: |
@@ -51,6 +51,8 @@ The single .cs file includes five strategy choices. Each registers just one fixe
 
 The default calendar uses 243 matched reference dates through 18 December and three additional weekdays, 21–23 December, for forward checks when complete. The reference date list excludes weekends and ten unmatched dates. It does not prove that both feeds contain complete ticks. The historical strategy variants can submit only to Playback101.
 
+### Manual single-pair playback
+
 1. Load Historical tick data for both contracts, including warm-up bars. Select Historical on the Playback connection. Pause before 07:00 Eastern on the first date, for example 06:45. Check each series has data through the close and just after 16:00. Tick data with real bid and ask stamps is preferred.
 2. Select the row's MNQ chart and strategy. Use Playback101 for both mode and account. Allow Playback101 orders only. Set LucidFlex50KDaily1200, Evaluation, Continue after qualification on and Annual replay ID to a new value such as MNQYear01. Keep the same ID, profile and first paired session throughout. IDs use 1–32 letters, digits, underscores or hyphens. Keep Expected account blank.
 3. In NinjaScript Output verify the next expected date and the simulated order message. Check the first day before accelerating. Look for Candidate, Intent, actual Fill rows, protective stop and target acknowledgement, Checkpoint and Close. Review Skip reasons. A day can legitimately have no trades. An observed qualification is recorded once. Sizing continues under evaluation rules, with both risk checks still active.
@@ -67,6 +69,6 @@ Leave Annual replay ID blank for a standalone contract test with fresh virtual e
 
 From the repository root run `pwsh -NoProfile -File tests/SwingVwap/Test-Playback.ps1`. The harness compiles C# against test doubles and runs no broker connection. It covers the default mode, mismatches, simulated account permissions, account replacement, working orders, virtual risk boundaries, sizing, clock handling, protective orders and timed exits.
 
-For native verification compare the original Playback101 research run with the same dates under each account profile. Check the V6E2 CSV in NinjexData/EdgeLab/V6 under NinjaTrader user data. Keep the filename for EdgeLab comparison. The first row contains the mode and virtual profile, Preview is observation only, Skip gives the reason, and Intent precedes an order attempt. Inspect differences before relying on a comparison.
+For native verification compare the original Playback101 research run with the same dates under each account profile. Check the V6E2 CSV in NinjexData/EdgeLab/V6E under NinjaTrader user data. Keep the filename for EdgeLab comparison. The first row contains the mode and virtual profile, Preview is observation only, Skip gives the reason, and Intent precedes an order attempt. Inspect differences before relying on a comparison.
 
 Before any prop order routing, implement persistent account-level reconciliation, restart and disconnection recovery, protective order verification, and supervised live-feed simulation. Verify the current account agreement and written automation permissions separately.
