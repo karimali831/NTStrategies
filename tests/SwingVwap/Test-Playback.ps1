@@ -55,7 +55,7 @@ namespace NinjaTrader.Cbi
         public List<Order> Orders = new List<Order>();
     }
     public class Position { public MarketPosition MarketPosition; public int Quantity; }
-    public class MasterInstrument { public double PointValue = 2; }
+    public class MasterInstrument { public double PointValue = 2, TickSize=.25; }
     public class Instrument
     {
         public string FullName = "MNQ 03-27";
@@ -121,10 +121,13 @@ namespace NinjaTrader.NinjaScript.Strategies
         public BarsPeriod BarsPeriod = new BarsPeriod();
         public Bars[] BarsArray = {new Bars(),new Bars()};
         public Account Account = new Account();
-        public Position Position = new Position(), PositionAccount = new Position();
-
-        public Position[] Positions { get{return new[]{Position};} }
-        public Position[] PositionsAccount { get{return new[]{PositionAccount};} }
+        int orderSeries,added;
+        public int bidSeries,askSeries;
+        public List<int> submittedSeries=new List<int>();
+        public Position[] Positions = {new Position(),new Position()};
+        public Position[] PositionsAccount = {new Position(),new Position()};
+        public Position Position { get{return Positions[orderSeries];} }
+        public Position PositionAccount { get{return PositionsAccount[orderSeries];} }
         public int[] CurrentBars = {0,0};
         public DateTime[][] Times = {new DateTime[1],new DateTime[1]};
         public int stop,target,orders;
@@ -141,8 +144,9 @@ namespace NinjaTrader.NinjaScript.Strategies
         public void AcknowledgeExit(){CompleteClose(Position.Quantity,"EL6Time",entry);}
         public DateTime clock=new DateTime(2026,12,14,9,40,10);
         public void Notify(Order o,OrderState state,int qty,double limit=0,double sl=0,int filled=0){
+            if(o.Instrument==null)o.Instrument=BarsArray[orderSeries].Instrument;
             o.OrderState=state;
-            OnOrderUpdate(o,limit,sl,qty,filled,0,state,Times[0][0],ErrorCode.NoError,"");
+            OnOrderUpdate(o,limit,sl,qty,filled,0,state,Times[orderSeries][0],ErrorCode.NoError,"");
         }
         public void Fill(Order o,string id,int n,double price){
             if(o==nativeEntry){
@@ -153,12 +157,13 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(Position.Quantity==0)Position.MarketPosition=MarketPosition.Flat;
             }
             PositionAccount.Quantity=Position.Quantity;PositionAccount.MarketPosition=Position.MarketPosition;
-            var execution=new Execution{Order=o,ExecutionId=id,Price=price,Quantity=n,Instrument=BarsArray[0].Instrument,Time=Times[0][0]};
+            if(o.Instrument==null)o.Instrument=BarsArray[orderSeries].Instrument;
+            var execution=new Execution{Order=o,ExecutionId=id,Price=price,Quantity=n,Instrument=BarsArray[orderSeries].Instrument,Time=Times[orderSeries][0]};
             Account.Executions.Add(execution);
-            OnExecutionUpdate(execution,id,price,n,Position.MarketPosition,o.OrderId,Times[0][0]);
+            OnExecutionUpdate(execution,id,price,n,Position.MarketPosition,o.OrderId,Times[orderSeries][0]);
         }
         public void Repeat(Order o,string id,int qty,double price){
-            OnExecutionUpdate(new Execution{Order=o},id,price,qty,Position.MarketPosition,o.OrderId,Times[0][0]);
+            OnExecutionUpdate(new Execution{Order=o},id,price,qty,Position.MarketPosition,o.OrderId,Times[orderSeries][0]);
         }
         public Order Leg(bool isStop,string group="G"){
             var o=new Order{FromEntrySignal=entry,Name=isStop?"Stop loss":"Profit target",
@@ -177,7 +182,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 PriceStatus=ConnectionStatus.Disconnected});
         }
         void Submit(int bip,int n,string tag,bool buy){
-            if(bip!=0 || n<1 || stop<80 || target<120 || entry!=null)throw new Exception("No bracket or duplicate");
+            if(bip!=bidSeries || bip!=askSeries || !BarsArray[bip].Instrument.FullName.StartsWith("MNQ "))
+                throw new Exception("Incorrect quote or order routing");
+            orderSeries=bip;submittedSeries.Add(bip);
+            if(n<1 || stop<80 || target<120 || entry!=null)throw new Exception("No bracket or duplicate");
             entry=tag;orders++;brackets.Clear();
             nativeEntry=new Order{Name=tag,OrderId=tag,OrderAction=buy?OrderAction.Buy:OrderAction.SellShort};
             Notify(nativeEntry,OrderState.Working,n);
@@ -187,8 +195,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             Fill(nativeEntry,tag+"-fill",n,25000);
             Pair("G",n,25000);
         }
-        protected void ExitShort(int bip,int n,string tag,string from){Close(n,tag,from);}
-        protected void ExitLong(int bip,int n,string tag,string from){Close(n,tag,from);}
+        protected void ExitShort(int bip,int n,string tag,string from){if(bip!=orderSeries)throw new Exception("Wrong exit series");Close(n,tag,from);}
+        protected void ExitLong(int bip,int n,string tag,string from){if(bip!=orderSeries)throw new Exception("Wrong exit series");Close(n,tag,from);}
         void Close(int n,string tag,string from){
             exitRequests++;
             if(!holdClose)CompleteClose(n,tag,from);
@@ -209,11 +217,22 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected virtual void OnMarketData(MarketDataEventArgs update) {}
         protected virtual void OnOrderUpdate(Order a,double b,double c,int d,int e,double f,OrderState g,DateTime h,ErrorCode i,string j) {}
         protected virtual void OnExecutionUpdate(Execution a,string b,double c,int d,MarketPosition e,string f,DateTime g) {}
-        protected void AddDataSeries(string name,BarsPeriodType type,int minutes) {BarsArray[1].Instrument.FullName=name;}
+        protected void AddDataSeries(string name,BarsPeriodType type,int minutes) {
+            int i=++added;
+            if(i>=BarsArray.Length){
+                Array.Resize(ref BarsArray,i+1);BarsArray[i]=new Bars();
+                Array.Resize(ref Positions,i+1);Positions[i]=new Position();
+                Array.Resize(ref PositionsAccount,i+1);PositionsAccount[i]=new Position();
+                Array.Resize(ref CurrentBars,i+1);CurrentBars[i]=99;
+                Array.Resize(ref Times,i+1);Times[i]=new DateTime[1];
+            }
+            BarsArray[i].Instrument.FullName=name;
+            BarsArray[i].Instrument.MasterInstrument.PointValue=name.StartsWith("MNQ ")?2:20;
+        }
         protected void Print(string s) { Output.Add(s); }
         public double bid=25000;
-        protected double GetCurrentBid(int i) { return bid; }
-        protected double GetCurrentAsk(int i) { return 25000.25; }
+        protected double GetCurrentBid(int i) { bidSeries=i;return bid; }
+        protected double GetCurrentAsk(int i) { askSeries=i;return 25000.25; }
         protected void CloseStrategy(string why) { Output.Add("CloseStrategy "+why); }
         public void Change(State state){State=state;OnStateChange();}
         public void Tick(int i,DateTime time,int price){
@@ -936,6 +955,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             Connection.PlaybackConnection=new Connection();
             NinjexSwingVwapPortfolio a;
             switch(expiry){
+                case "auto":a=new NinjexSwingVwapPortfolioAnnual();break;
                 case "03-26":a=new NinjexSwingVwapPortfolio0326();break;
                 case "06-26":a=new NinjexSwingVwapPortfolio0626();break;
                 case "09-26":a=new NinjexSwingVwapPortfolio0926();break;
@@ -946,6 +966,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Change(State.SetDefaults);
             Check(!a.ContinueEvaluation && a.AnnualReplayId=="","Unexpected annual defaults");
             a.Instrument=a.BarsArray[0].Instrument;
+            if(expiry=="auto")expiry="03-26";
             a.Instrument.FullName="MNQ "+expiry;
             a.Mode=ExecutionRoute.Playback101;
             a.Profile=AccountPlan.LucidFlex50KDaily1200;
@@ -961,21 +982,142 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Change(State.Realtime);
             return a;
         }
-        static void PairedDay(NinjexSwingVwapPortfolio a,DateTime date){
+        static void PairedDay(NinjexSwingVwapPortfolio a,DateTime date,int pair=0,bool noise=false){
             DateTime at=date.AddHours(7);
             for(int m=0;m<540;m++){
+                if(noise && m%10==0){
+                    // Crossed prices and future times on inactive expiries must be ignored.
+                    for(int n=0;n<10;n++)if(n/2!=pair/2)a.Tick(n,at.AddMinutes(m+3),90000+n);
+                }
                 int price=m==140?100100:m==150?100050:m==154?100020:100000;
-                a.Tick(1,at.AddMinutes(m),price);
-                a.Tick(0,at.AddMinutes(m),100000);
+                a.Tick(pair+1,at.AddMinutes(m),price);
+                a.Tick(pair,at.AddMinutes(m),100000);
                 if(m==160){
-                    a.Tick(1,at.AddMinutes(m).AddSeconds(10),100000);
-                    a.Tick(0,at.AddMinutes(m).AddSeconds(10),100000);
+                    a.Tick(pair+1,at.AddMinutes(m).AddSeconds(10),100000);
+                    a.Tick(pair,at.AddMinutes(m).AddSeconds(10),100000);
                 }
             }
-            a.Tick(0,at.AddHours(9),100000);
-            a.Tick(0,at.AddHours(9).AddSeconds(1),100000);
+            a.Tick(pair,at.AddHours(9),100000);
+            a.Tick(pair,at.AddHours(9).AddSeconds(1),100000);
         }
         static int Occurrences(string s,string tag){return s.Split(new[]{tag},StringSplitOptions.None).Length-1;}
+        static void AutomaticChecks(){
+            var first=AnnualPlayback.First;
+            var root=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
+            var annual=Path.Combine(root,"Annual");
+            string[] pairs={"03-26","06-26","09-26","12-26","03-27"};
+            int[] counts={51,63,62,63,8};
+            var a=Segment("auto","Automatic");
+            Check(a.Name=="NinjexSwingVwapPortfolioAnnual" && a.BarsArray.Length==10,"Annual registration");
+            int days=0;
+            for(var d=first;d<=AnnualPlayback.Last;d=d.AddDays(1)){
+                var expiry=AnnualPlayback.Contract(d);
+                if(expiry==null)continue;
+                int pair=2*Array.IndexOf(pairs,expiry);
+                PairedDay(a,d,pair,true);
+                Check(a.orders==++days && a.submittedSeries[days-1]==pair && a.Position.Quantity==0,
+                    "Routing failed "+d+" "+string.Join(" / ",a.Output));
+                string state=d.ToString("yyyyMMdd",CultureInfo.InvariantCulture)+".state";
+                Check(File.ReadAllText(Path.Combine(annual,"run-Automatic",state))==
+                    File.ReadAllText(Path.Combine(annual,"run-FullYear",state)),"Manual and automatic ledger diverged "+d);
+            }
+            PairedDay(a,AnnualPlayback.Last.AddDays(1),8);
+            Check(days==247 && a.orders==days && a.exitRequests==days &&
+                a.Output.FindAll(x=>x.Contains("Rolled to")).Count==4 && a.Output.Exists(x=>x.Contains("| Complete |")),"Incomplete year");
+            a.Change(State.Terminated);
+            Check(Directory.GetFiles(root,"*.csv").Length==5,"Expect five logs");
+            int qualified=0;
+            for(int k=0;k<5;k++){
+                var files=Directory.GetFiles(root,"V6E2-"+pairs[k]+"-*.csv");
+                Check(files.Length==1,"Wrong log count "+pairs[k]);
+                string log=File.ReadAllText(files[0]);File.Delete(files[0]);
+                Check(Occurrences(log,",Armed,")==1 && log.Contains("autoPairs=True") &&
+                    Occurrences(log,",Close,")==counts[k] && Occurrences(log,",Intent,")==counts[k] &&
+                    Occurrences(log,",Checkpoint,")==counts[k] && !log.Contains(",Halt,") && !log.Contains(",Gap,"),pairs[k]);
+                qualified+=Occurrences(log,",Qualified,");
+            }
+            Check(qualified==1 && Finish(Segment("auto","Automatic")).Contains("already completed"),"Completed annual study");
+            Console.WriteLine("PASS: one strategy, 10 series, four automatic rolls, 247 matching checkpoints, five separate logs and no inactive feed trades");
+
+            // A default Dec 31 study can resume mid-year with an incomplete day.
+            string folder=Path.Combine(annual,"run-JuneResume");
+            var june=new DateTime(2026,6,15);
+            using(var prior=new AnnualPlayback(root,"JuneResume",AccountPlan.LucidFlex50KDaily1200,"03-26",ReplayStart.Dec31_2025,true)){
+                while(prior.Next<june){
+                    var d=prior.Next;
+                    prior.Record(d,d==june.AddDays(-3)?-1124:0,0,0,false,d==june.AddDays(-4));
+                }
+            }
+            Action<NinjexSwingVwapPortfolio> resume=x=>{x.FirstPairedSession=ReplayStart.Dec31_2025;x.AllowStudyGaps=true;};
+            Check(Finish(Segment("auto","JuneResume",x=>x.FirstPairedSession=ReplayStart.Dec31_2025)).Contains("Strict mode"),"Strict resume");
+            a=Segment("auto","JuneResume",resume);
+            a.CurrentBars[0]=a.CurrentBars[1]=-1;
+            PairedDay(a,june.AddDays(-3),2);
+            PairedDay(a,june,4,true);
+            string resumed=Finish(a);
+            Check(a.Output.Exists(x=>x.Contains("Selected MNQ / NQ 09-26 | next 2026-06-15 | net -1124 | remaining 876")),resumed);
+            Check(a.orders==1 && a.submittedSeries[0]==4 && resumed.Contains("next=20260615") && resumed.Contains("incompleteDays=1") &&
+                resumed.Contains(",Intent,H qty=1") && resumed.Contains(",Checkpoint,Next 2026-06-16 MNQ 09-26") &&
+                File.Exists(Path.Combine(folder,"20260615.state")),resumed);
+            Check(Finish(Segment("auto","")).Contains("requires an annual replay ID"),"Run ID mandatory");
+            Check(Finish(Segment("auto","Disabled",x=>x.EnablePlaybackOrders=false)).Contains("orders is off"),"Permission");
+            Check(Finish(Segment("auto","Sim",Sim)).Contains("require Playback101"),"Sim route");
+            Check(Finish(Segment("auto","Wrong",x=>x.Account.Name="Other")).Contains("Requires Playback101 account"),"Account route");
+            bool wrongAnchor=false;
+            try{Segment("auto","WrongAnchor",x=>x.Instrument.FullName="MNQ 09-26");}
+            catch(InvalidOperationException){wrongAnchor=true;}
+            Check(wrongAnchor,"Annual chart must be MNQ 03-26");
+            a=Segment("auto","BadFeed");
+            a.Tick(8,first.AddDays(1).AddHours(7),100000);
+            Check(Finish(a).Contains("Missing session"),"Silently skipped empty contract");
+            a=Segment("auto","MissingBid");
+            a.CurrentBars[1]=-1;
+            PairedDay(a,first);
+            Check(a.orders==0 && Finish(a).Contains("Bars not ready"),"Readiness");
+            a=Segment("auto","StrayPosition");
+            a.PositionsAccount[6].Quantity=1;
+            a.Tick(0,first.AddHours(7),100000);
+            a.Tick(1,first.AddHours(7),100000);
+            for(int i=1;i<=540;i++){
+                a.Tick(1,first.AddMinutes(420+i),100000);
+                a.Tick(0,first.AddMinutes(420+i),100000);
+            }
+            var blocked=Finish(a);
+            Check(blocked.Contains("flat account") && !blocked.Contains(",Checkpoint,"),blocked);
+            a=Segment("auto","WrongOrder");
+            a.Notify(new Order{Instrument=a.BarsArray[2].Instrument,Name="foreign"},OrderState.Working,1);
+            Check(Finish(a).Contains("Order outside selected"),"Wrong expiry order accepted");
+            // Reach a rollover with a still-unacknowledged close. No checkpoint
+            // or new series may be selected while a native exit is outstanding.
+            using(var seed=new AnnualPlayback(root,"ExitWait",AccountPlan.LucidFlex50KDaily1200,"03-26",ReplayStart.Dec30_2025)){
+                while(seed.Next<new DateTime(2026,3,13))seed.Record(seed.Next,0,0,0,false);
+            }
+            a=Segment("auto","ExitWait");
+            a.holdClose=true;
+            var friday=new DateTime(2026,3,13);
+            PairedDay(a,friday);
+            Check(a.exitRequests==1 && a.Position.Quantity==2 && !a.Output.Exists(x=>x.Contains("Rolled to")),"Early roll");
+            a.AcknowledgeExit();
+            a.Tick(0,friday.AddHours(16).AddSeconds(2),100000);
+            Check(a.Output.Exists(x=>x.Contains("Rolled to MNQ / NQ 06-26")),"Did not roll after confirmation");
+            a.Account.Orders.Add(new Order{Instrument=a.BarsArray[0].Instrument,OrderState=OrderState.Working});
+            a.Tick(2,friday.AddDays(3).AddHours(7),100000);
+            string after=Finish(a);
+            Check(after.Contains("Check Playback101 before starting") && Occurrences(after,",Checkpoint,")==1 && a.orders==1,after);
+            a=Segment("auto","ExitWait");
+            PairedDay(a,friday.AddDays(3),2);
+            Check(a.orders==1 && a.submittedSeries[0]==2 && Finish(a).Contains("next=20260316"),"Restart at rollover");
+            a=Segment("auto","Owner");
+            var other=Segment("auto","Duplicate");
+            other.Change(State.Terminated);
+            Check(other.Output.Exists(x=>x.Contains("Simulator blocked")),"Exclusive Playback101 lease missing");
+            Connection.PlaybackConnection=a.Account.Connection;
+            PairedDay(a,first);
+            Check(a.orders==1,"Primary lease lost");
+            a.Change(State.Terminated);
+            foreach(string logFile in Directory.GetFiles(root,"*.csv"))File.Delete(logFile);
+            Console.WriteLine("PASS: June resume at one MNQ, incomplete study, exclusive account, route, feed, wrong contract and flat checks");
+        }
         static void PartialDecemberChecks(){
             DateTime dec30=AnnualPlayback.First,dec31=dec30.AddDays(1),jan2=dec30.AddDays(3);
             Action<NinjexSwingVwapPortfolio> from31=s=>s.FirstPairedSession=ReplayStart.Dec31_2025;
@@ -1084,6 +1226,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             MonitorChecks();
             LedgerChecks(path);
             AnnualChecks();
+            AutomaticChecks();
             PartialDecemberChecks();
             var a=Start();
             a.Account.Connection.Status=ConnectionStatus.Disconnected;

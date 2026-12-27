@@ -1,8 +1,29 @@
-# EdgeLab EL-08C.5 · Simulator acceptance checklist
+# EdgeLab EL-08C.6 · Simulator acceptance checklist
 
 This build only places simulated orders on Playback101 or Sim101. The monitor and prop preflight remain read-only. A historical replay cannot verify provider balances, connection recovery or real fill quality.
 
-## Preserve the current run
+## Automatic annual playback
+
+Use **NinjexSwingVwapPortfolioAnnual** for one Playback101 instance and one saved template. This is the 2025–26 paired study. The [five contract windows](EL-08A.md#annual-paired-historical-playback) run from 03-26 through 03-27. For shorter runs the original single-pair templates remain available.
+
+1. Pause Playback. Save any existing reports and back up the annual study folder before changing builds. Confirm Playback101 is flat with no working orders, turn off downstream copying, disable the previous strategies and compile the replacement file once. Leave all other Playback101 order strategies disabled.
+2. Load Historical ticks for **both MNQ and NQ** for all required expiries, with warm-up and a print at or after 16:00 ET on each included day. Select a Playback range covering the study through 23 December 2026. Pause before 07:00 ET on the first requested date, for example 06:45. For a replay from scratch with the default start, include 30 December 2025 for warm-up and begin before 07:00 ET on 31 December.
+3. Add the annual strategy once on **MNQ 03-26, 5-minute Last**, even on a mid-year resume. Use the platform settings below. Keep the primary chart on 03-26 for the entire run. The chart can go quiet after expiry. Use Output, account positions and the per-contract logs to follow subsequent pairs.
+4. Set account and execution mode to **Playback101**, allow Playback101 orders only, select **LucidFlex50KDaily1200**, **Evaluation** and **Continue after qualification**. Leave Expected account blank. Save one template. A blank annual replay ID is rejected.
+5. For a fresh full run select **Dec31_2025** and a new ID such as **MNQYear02**. Keep strict checking for clean comparisons. If accepting gaps for research, enable **Continue through short gaps (incomplete results)**. The rules below still apply. No setting skips a missing session or permits a rollover with unresolved exposure.
+6. To **resume** a study, keep its ID, first paired session, profile and gap policy. Start before 07:00 ET on its next required date. For example, a checkpoint through 12 June with an incomplete 11 June requires the short-gap option. Expect **Selected MNQ / NQ 09-26** and **next 2026-06-15**. Check net, remaining room and incomplete-day count. Replaying earlier ticks under that ID ignores completed dates.
+7. Check Output for **EL-08C.6**, **Selected**, the expected next date and **Playback101 simulated orders**. An enabled strategy showing **Observe only** cannot submit. Verify the first expected signal, quantity, native orders and protective brackets before accelerating.
+
+One account lock and one study lock stay held throughout. After each flat Close the strategy checks the next date, announces **Rolled to** on a contract change and opens a separate V6E2 CSV when that pair starts. The first trading dates for the handoffs are 16 March, 15 June, 14 September and 14 December 2026. Keep Playback running across those boundaries. There is no template change or intermediate export. If the run stops, inspect the log, account and saved checkpoints before restarting. Never remove a lock to force another writer.
+
+At **Complete**, confirm flat and save the Playback101 Trades export before resetting Playback. Keep every original contract CSV. A full uninterrupted run produces five. Submit consecutive logs together to EdgeLab. For a grid cross-check use the same strategy and dates as the selected logs and an importer that recognises the Annual strategy. Short-gap sessions remain incomplete. A restarted segment has a new CSV.
+
+### Native checks for the first annual run
+
+- Verify all ten series load and the active pair has fresh quotes and bars. Verify that the orders, protection and timed exit use the selected MNQ expiry after rollover. Check the first rollover in NinjaTrader before relying on unattended operation. The synthetic harness checks routing but cannot prove native data subscription, fill or performance behaviour.
+- NinjaTrader recommends [fixed series declarations during Configure](https://static.ninjatrader.com/support/helpGuides/nt8/adddataseries.htm). The annual template loads nine secondary series alongside the fixed primary chart. Quotes, positions and orders use the selected series index. Only the recorded expiry pairs and dates are supported. Extending the study requires reviewing the fixed subscriptions and calendar.
+
+## Preserve a manual run
 
 - [ ] Keep strict results separate. If continuing an existing ID under a different build, archive its folder first and record the version boundary. At each contract boundary wait for a flat checkpoint, then export the Trades grid and copy the original V6E2 CSV before resetting playback. Preserve the study folder separately.
 - [ ] For the December 31 start, expect 50 complete 03-26 sessions ending March 13, then the March 16 checkpoint for 06-26. Use the [paired expiry schedule](EL-08A.md) for the four remaining segments. Record any Halt, Skip, missing day, late counts or unverified close. Review unexpected differences before deployment.
@@ -10,8 +31,8 @@ This build only places simulated orders on Playback101 or Sim101. The monitor an
 
 ## Install and compare
 
-1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.5. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
-2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.5 build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
+1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.6. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
+2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.6 build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
 3. For cross-version review use EdgeLab comparison and the original Trades exports. Check signals, stop/target distances, fill quantities, prices, execution times, fees, end-of-day balances and discrepancies. Keep reference and forward results separate.
 
 ## Record a pass, failure or untested result for every row
