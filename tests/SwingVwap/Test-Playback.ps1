@@ -1,5 +1,7 @@
 # Run from a fresh PowerShell 7 process. No NinjaTrader installation or connections.
 # Compile the strategy with isolated test doubles. Fills here only exercise callbacks.
+[CmdletBinding()]
+param([string]$ParityOutput)
 $ErrorActionPreference = "Stop"
 $source = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../src/Strategies/NinjexSwingVwapPortfolio/NinjexSwingVwapPortfolio.cs')
 $doubles = @'
@@ -1354,6 +1356,93 @@ namespace NinjaTrader.NinjaScript.Strategies
             log=Finish(a);Check(log.Contains(",Armed,") && log.Contains("next=20251231"),log);
             Console.WriteLine("PASS: annual pin, same-file resume, changed selection blocked, legacy Control checkpoint retained");
         }
+        // Synthetic session with exactly one known pivot. The same signal ticks
+        // drive every configuration. Exit callbacks exercise the actual brackets.
+        static void ParityDay(NinjexSwingVwapPortfolio a,DateTime date,int pair,int day,bool custom){
+            int k=day%5, confirmed=new[]{160,165,310,430,490}[k];
+            string model=new[]{"H","COpen","CMid","D","E"}[k];
+            int stop=custom?200:new[]{80,112,112,100,80}[k];
+            int target=custom?new[]{300,340,320,220,500}[k]:new[]{120,168,168,120,120}[k];
+            DateTime at=date.AddHours(7);
+            int before=a.orders;
+            for(int m=0;m<540;m++){
+                int px=100000;
+                if(k==0)px=m==140?100100:m==150?100050:m==154?100020:px;
+                if(k==1 || k==2){
+                    int diff=m-(k==1?150:300);
+                    px=diff==-20?100050:diff==-1?100010:diff==0?100100:diff==4?100020:
+                        diff==(k==1?14:9)?99999:px;
+                }
+                if(k==3 && m>=390)px=m==410?99980:m==420?99950:99900;
+                if(k==4)px=m==470?99900:m==480?99950:m==484?99980:px;
+                DateTime t=at.AddMinutes(m);
+                a.Tick(pair+1,t,px);a.Tick(pair,t,100000);
+                if(m!=confirmed)continue;
+                a.Tick(pair+1,t.AddSeconds(5),px);a.Tick(pair,t.AddSeconds(5),100000);
+                Check(a.orders==before,"Premature entry "+model+" "+date);
+                a.Tick(pair+1,t.AddSeconds(10),px);a.Tick(pair,t.AddSeconds(10),100000);
+                Check(a.orders==before+1 && a.entry=="EL6"+model+t.AddSeconds(10).ToString("yyyyMMddHHmmss",CultureInfo.InvariantCulture)
+                    && a.submittedSeries[before]==pair && a.stop==stop && a.target==target && a.Position.Quantity==2 &&
+                    a.Position.MarketPosition==(k==4?MarketPosition.Long:MarketPosition.Short),
+                    "Unexpected "+model+" "+date+" "+a.entry+" "+a.stop+"/"+a.target+" "+string.Join(" / ",a.Output));
+                bool loss=day%4==3;
+                int leg=loss?0:1;
+                double price=25000+(k==4?1:-1)*(loss?-stop:target)*.25;
+                a.Tick(pair,t.AddSeconds(11),100000);
+                a.Notify(a.brackets[leg],OrderState.Filled,2,loss?0:price,loss?price:0,2);
+                a.Notify(a.brackets[1-leg],OrderState.Cancelled,2);
+                a.Fill(a.brackets[leg],"exit"+day,2,price);
+                a.entry=null;
+            }
+            a.Tick(pair,at.AddHours(9),100000);
+            Check(a.Position.Quantity==0 && a.orders==before+1,"Position or duplicate entry "+date);
+        }
+        static void BlueprintParity(string fixtures){
+            string root=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
+            string[] pairs={"03-26","06-26","09-26","12-26","03-27"};
+            for(int run=0;run<3;run++){
+                string id="Parity"+run;
+                var spec=run==0?null:new V6Blueprint(File.ReadAllBytes(Path.Combine(fixtures,"BP-000"+run+".elblueprint")));
+                Action<NinjexSwingVwapPortfolio> select=x=>x.Blueprint=spec==null?V6Blueprint.BuiltIn:spec.Selection;
+                var a=Segment("auto",id,select);
+                int days=0,rolls=0;
+                for(var d=AnnualPlayback.First;d<=AnnualPlayback.Last;d=d.AddDays(1)){
+                    string expiry=AnnualPlayback.Contract(d);
+                    if(expiry==null)continue;
+                    int pair=2*Array.IndexOf(pairs,expiry);
+                    ParityDay(a,d,pair,days++,run==2);
+                    string name=d.ToString("yyyyMMdd",CultureInfo.InvariantCulture)+".state";
+                    string state=File.ReadAllText(Path.Combine(root,"Annual","run-"+id,name));
+                    if(spec!=null)Check(state.Contains("|ELBP1|"+spec.Pin+"|"),"Lost checkpoint pin");
+                    if(run==1)Check(state.Replace("ELBP1|"+spec.Pin+"|","")==
+                        File.ReadAllText(Path.Combine(root,"Annual","run-Parity0",name)),"Control checkpoint differed "+name);
+                    if(days==100){
+                        // Stop after a losing session, resume mid-contract with the saved equity.
+                        rolls+=a.Output.FindAll(x=>x.Contains("Rolled to")).Count;
+                        a.Change(State.Terminated);
+                        string[] fields=state.Split('|');
+                        string net=fields[fields.Length-4];
+                        a=Segment("auto",id,select);
+                        Check(a.Output.Exists(x=>x.Contains(" | net "+net+" | remaining ")),"Restart equity "+id);
+                    }
+                }
+                Check(days==247 && rolls+a.Output.FindAll(x=>x.Contains("Rolled to")).Count==4 &&
+                    a.Output.Exists(x=>x.Contains("| Complete |")),"Incomplete annual run "+id);
+                a.Change(State.Terminated);
+                string output=Path.Combine(root,id);
+                Directory.CreateDirectory(output);
+                int logs=0;
+                foreach(string file in Directory.GetFiles(root,"*.csv")){
+                    var events=File.ReadAllLines(file);
+                    string all=string.Join("\n",events);
+                    Check(!all.Contains(",Halt,") && !all.Contains(",Gap,") && all.Contains(",Checkpoint,") &&
+                        (spec==null || events[1].Contains(spec.Audit)),"Invalid segment "+file);
+                    File.Move(file,Path.Combine(output,Path.GetFileName(file)));logs++;
+                }
+                Check(logs==6,"Expected five pairs and a restart");
+            }
+            Console.WriteLine("PASS: 3 x 247 synthetic sessions, all five models, exact brackets, stops, targets, rollover and restart after loss");
+        }
         public static void Run(string path,string fixtures){
             NinjaTrader.Core.Globals.UserDataDir=path;
             BlueprintChecks(fixtures);
@@ -1446,6 +1535,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(mode=="changed account")Check(log.Contains("Entry blocked - Requires Playback101"),log);
                 if(mode=="exposed")Check(!log.Contains(",Halt,") && a.Position.Quantity==2,log);
             }
+            BlueprintParity(fixtures);
             Console.WriteLine("PASS: idle ticks, session close, clock handling, Playback101 gates and simulated entry/exit");
         }
     }
@@ -1455,6 +1545,50 @@ Add-Type -TypeDefinition ($source + [Environment]::NewLine + $doubles)
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("SwingVwap-" + [guid]::NewGuid())
 try {
     [NinjaTrader.NinjaScript.Strategies.PlaybackTests]::Run($folder,(Join-Path $PSScriptRoot 'Blueprints'))
+    $compare = Join-Path $PSScriptRoot 'Compare-Playback.ps1'
+    $root = Join-Path $folder 'NinjexData/EdgeLab/V6E'
+    $count = 0
+    foreach ($first in (Get-ChildItem (Join-Path $root 'Parity0') -Filter '*.csv')) {
+        $rows = @(Import-Csv -LiteralPath $first.FullName)
+        $start = $rows[1].TimeET
+        $last = @($rows | Where-Object Event -eq 'Close')[-1].TimeET.Substring(0,10)
+        $count += @($rows | Where-Object Event -eq 'Close').Count
+        $second = @(Get-ChildItem (Join-Path $root 'Parity1') -Filter '*.csv' | Where-Object {
+            @(Import-Csv -LiteralPath $_.FullName)[1].TimeET -eq $start
+        })
+        if ($second.Count -ne 1) { throw "Missing Control segment for $start" }
+        $null = & $compare -BlueprintControl -BuiltInLog $first.FullName -BlueprintLog $second[0].FullName -Through $last
+    }
+    if ($count -ne 247) { throw 'Missing Control sessions' }
+    # Negative controls use copies in the disposable harness directory.
+    $first = @(Get-ChildItem (Join-Path $root 'Parity0') -Filter 'V6E2-03-26-*')[0]
+    $sample = @(Get-ChildItem (Join-Path $root 'Parity1') -Filter 'ELBP1-03-26-*')[0]
+    $original = Get-Content -Raw -LiteralPath $sample.FullName
+    $bad = Join-Path $folder 'ELBP1-03-26-rejected.csv'
+    foreach ($change in @(
+        @{From='plan=Control'; To='plan=Custom'; Reason='Expected exported Control'},
+        @{From='seconds=10'; To='seconds=5'; Reason='Expected a complete'},
+        @{From='study=Parity1'; To='study=Parity0'; Reason='Use a fresh'},
+        @{From='riskTicks=80'; To='riskTicks=81'; Reason='Review '},
+        @{From='Gap=False'; To='Gap=True'; Reason='Unverified close'}
+    )) {
+        [IO.File]::WriteAllText($bad,$original.Replace($change.From,$change.To))
+        $rejected=$false
+        try { $null = & $compare -BlueprintControl -BuiltInLog $first.FullName -BlueprintLog $bad -WarningAction SilentlyContinue }
+        catch {
+            if (!$_.Exception.Message.StartsWith($change.Reason)) { throw }
+            $rejected=$true
+        }
+        if (!$rejected) { throw "Accepted changed $($change.From)" }
+    }
+    if ($ParityOutput) {
+        # Never mix a previous sample with this one or copy account data.
+        $destination = New-Item -ItemType Directory -Path $ParityOutput -ErrorAction Stop
+        foreach ($id in 'Parity0','Parity1','Parity2') {
+            Copy-Item -LiteralPath (Join-Path $root $id) -Destination $destination.FullName -Recurse
+        }
+    }
+    Write-Output 'PASS: built-in and exported Control match event for event across 247 complete sessions and six log segments'
     $control = Join-Path $PSScriptRoot 'Set-SimulatorStop.ps1'
     $options = @{ Account='Playback101'; UserDataDir=$folder }
     $status = & $control @options -Action Stop -WarningAction SilentlyContinue
