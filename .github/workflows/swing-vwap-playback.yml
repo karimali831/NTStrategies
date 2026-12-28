@@ -1,0 +1,23 @@
+name: Swing VWAP Playback101
+on:
+  pull_request:
+    paths:
+      - 'src/Strategies/NinjexSwingVwapPortfolio/**'
+      - 'tests/SwingVwap/**'
+      - '.github/workflows/swing-vwap-playback.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  playback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile strategy with isolated NinjaTrader doubles and run replay checks
+        shell: pwsh
+        run: ./tests/SwingVwap/Test-Playback.ps1

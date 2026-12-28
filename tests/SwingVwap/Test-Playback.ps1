@@ -967,7 +967,14 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             a.CurrentBars=new int[]{99,99};
             a.Change(State.SetDefaults);
-            Check(!a.ContinueEvaluation && a.AnnualReplayId=="","Unexpected annual defaults");
+            Check(a.AnnualReplayId=="" && !a.EnableSimOrders && !a.EnablePlaybackOrders,"Unsafe permissions");
+            if(expiry=="auto"){
+                var annual=(NinjexSwingVwapPortfolioAnnual)a;
+                Check(annual.ContinueIncompleteDays && a.AllowStudyGaps && a.ContinueEvaluation &&
+                    a.Mode==ExecutionRoute.Playback101 && a.Profile==AccountPlan.LucidFlex50KDaily1200 &&
+                    a.Phase==AccountPhase.Evaluation && a.Blueprint=="Built-in V6 Control","Annual defaults");
+                annual.ContinueIncompleteDays=false;a.AllowStudyGaps=false; // legacy strict fixtures
+            }else Check(!a.ContinueEvaluation && !a.AllowStudyGaps,"Single-pair defaults");
             a.Instrument=a.BarsArray[0].Instrument;
             if(expiry=="auto")expiry="03-26";
             a.Instrument.FullName="MNQ "+expiry;
@@ -985,7 +992,8 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Change(State.Realtime);
             return a;
         }
-        static void PairedDay(NinjexSwingVwapPortfolio a,DateTime date,int pair=0,bool noise=false){
+        static void PairedDay(NinjexSwingVwapPortfolio a,DateTime date,int pair=0,bool noise=false,
+            int nqStart=-1,int nqEnd=-1,int mnqStart=-1,int mnqEnd=-1){
             DateTime at=date.AddHours(7);
             for(int m=0;m<540;m++){
                 if(noise && m%10==0){
@@ -993,8 +1001,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                     for(int n=0;n<10;n++)if(n/2!=pair/2)a.Tick(n,at.AddMinutes(m+3),90000+n);
                 }
                 int price=m==140?100100:m==150?100050:m==154?100020:100000;
-                a.Tick(pair+1,at.AddMinutes(m),price);
-                a.Tick(pair,at.AddMinutes(m),100000);
+                if(m<nqStart || m>=nqEnd)a.Tick(pair+1,at.AddMinutes(m),price);
+                if(m<mnqStart || m>=mnqEnd)a.Tick(pair,at.AddMinutes(m),100000);
                 if(m==160){
                     a.Tick(pair+1,at.AddMinutes(m).AddSeconds(10),100000);
                     a.Tick(pair,at.AddMinutes(m).AddSeconds(10),100000);
@@ -1004,6 +1012,94 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Tick(pair,at.AddHours(9).AddSeconds(1),100000);
         }
         static int Occurrences(string s,string tag){return s.Split(new[]{tag},StringSplitOptions.None).Length-1;}
+        static void ResilienceChecks(){
+            string root=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
+            var first=AnnualPlayback.First;
+            var july=new DateTime(2026,7,17);
+            var at=first.AddHours(7);
+            Action<NinjexSwingVwapPortfolio> recover=x=>{
+                x.AllowStudyGaps=true;
+                ((NinjexSwingVwapPortfolioAnnual)x).ContinueIncompleteDays=true;
+            };
+            // Legacy built-in profile, no pin. Synthetic returns and a June short gap.
+            string folder=Path.Combine(root,"Annual","run-JulyLegacy");
+            Directory.CreateDirectory(folder);
+            int count=0;
+            for(var d=first.AddDays(1);d<july;d=AnnualPlayback.Following(d)){
+                var stamp=d.ToString("yyyyMMdd",CultureInfo.InvariantCulture);
+                int peak=Math.Min(15311,++count*1473);
+                int net=d==july.AddDays(-1)?15065:peak;
+                File.WriteAllText(Path.Combine(folder,stamp+".state"),
+                    "EL08A1|LucidFlex50KDaily1200|Evaluation|20251231|"+stamp+"|"+net+"|"+peak+"|1473|"+
+                    (peak>=4000)+(stamp=="20260611"?"|Incomplete":""));
+            }
+            string last=Path.Combine(folder,"20260716.state");
+            string saved=File.ReadAllText(last);
+            var a=Segment("auto","JulyLegacy",x=>{recover(x);x.FirstPairedSession=ReplayStart.Dec31_2025;});
+            Check(count==135 && a.Output.Exists(x=>x.Contains("Selected MNQ / NQ 09-26 | next 2026-07-17 | net 15065 | remaining 14965"))
+                && a.Output.Exists(x=>x.Contains("clean=134 short=1")),"July restore "+string.Join(" / ",a.Output));
+            PairedDay(a,july.AddDays(-1),4);
+            Check(a.orders==0,"Warm-up repeated");
+            PairedDay(a,july,4);
+            string log=Finish(a);
+            Check(a.orders==1 && a.submittedSeries[0]==4 && log.Contains("Next 2026-07-20 MNQ 09-26") &&
+                log.Contains("Gap=False Minutes=540") && !log.Contains(",Halt,") &&
+                File.ReadAllText(last)==saved && Directory.GetFiles(folder,"*.state").Length==136,log);
+
+            // A 67 minute NQ hole after entry must leave the existing MNQ bracket
+            // under management. Carry only the real simulated fills into the next day.
+            a=Segment("auto","SignalHole",recover);
+            PairedDay(a,first,0,false,239,306);
+            Check(a.orders==1 && a.exitRequests==1 && a.Position.Quantity==0,"Lost supervision");
+            PairedDay(a,first.AddDays(1));
+            log=Finish(a);
+            Check(a.orders==2 && log.Contains("10:59 count=67") && log.Contains("Parked | NQ minutes missing 67") &&
+                log.Contains("Gap=True Minutes=473") && log.Contains("Gap=False Minutes=540") && !log.Contains(",Halt,"),log);
+            Check(Finish(Segment("auto","SignalHole",x=>x.AllowStudyGaps=true)).Contains("requires annual incomplete-day recovery"),"Short-only resumed parked");
+            a=Segment("auto","SignalHole",recover);
+            Check(a.Output.Exists(x=>x.Contains("clean=1 short=0 parked=1 skipped=0")),"Lost quality on restart");
+            Finish(a);
+
+            foreach(int gap in new[]{5,6}){
+                a=Segment("auto","FlatGap"+gap,recover);
+                PairedDay(a,first,0,false,-1,-1,10,10+gap);
+                Check(a.orders==(gap==5?1:0),"MNQ flat gap boundary");
+                PairedDay(a,first.AddDays(1));
+                log=Finish(a);
+                Check(log.Contains(gap==5?",Quality,Incomplete":",Quality,Parked") &&
+                    a.orders==(gap==5?2:1) && !log.Contains(",Halt,"),log);
+            }
+            a=Segment("auto","ExecutionHole",recover);
+            PairedDay(a,first,0,false,-1,-1,200,201);
+            log=Finish(a);
+            Check(a.orders==1 && log.Contains(",Halt,Missing MNQ") && !log.Contains(",Checkpoint,"),log);
+            a=Segment("auto","LostTail",recover);
+            a.Tick(0,at,100000);a.Tick(1,at,100000);
+            PairedDay(a,first.AddDays(1));
+            log=Finish(a);
+            Check(log.Contains("Parked | NQ minutes missing 539 | MNQ minutes missing 539") &&
+                Occurrences(log,",Checkpoint,")==2 && a.orders==1 && !log.Contains(",Halt,"),log);
+            a=Segment("auto","EmptyDay",recover);
+            PairedDay(a,first);
+            PairedDay(a,first.AddDays(3));
+            log=Finish(a);
+            Check(log.Contains("Skipped | NQ minutes missing 540 | MNQ minutes missing 540") &&
+                Occurrences(log,",Checkpoint,")==3 && a.orders==2 && !log.Contains(",Halt,"),log);
+            a=Segment("auto","EmptyDay",recover);
+            Check(a.Output.Exists(x=>x.Contains("clean=2 short=0 parked=0 skipped=1")),"Skipped restart");
+            Finish(a);
+            a=Segment("auto","WrongResume",recover);
+            a.Tick(0,at.AddDays(1),100000);
+            log=Finish(a);
+            Check(log.Contains(",Halt,Missing session") && !log.Contains(",Checkpoint,"),log);
+            a=Segment("auto","UnsafeBoundary",recover);
+            a.Tick(0,at,100000);
+            a.PositionsAccount[6].Quantity=1;
+            a.Tick(0,at.AddDays(1),100000);
+            log=Finish(a);
+            Check(log.Contains(",Halt,Unverified account") && !log.Contains(",Checkpoint,"),log);
+            Console.WriteLine("PASS: annual gap policies, July resume, incomplete days, exposure and date guards");
+        }
         static void AutomaticChecks(){
             var first=AnnualPlayback.First;
             var root=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
@@ -1457,6 +1553,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             LedgerChecks(path);
             AnnualChecks();
             AutomaticChecks();
+            ResilienceChecks();
             PartialDecemberChecks();
             var a=Start();
             a.Account.Connection.Status=ConnectionStatus.Disconnected;
