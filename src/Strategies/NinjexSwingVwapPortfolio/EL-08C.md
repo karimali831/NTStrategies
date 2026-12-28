@@ -1,4 +1,4 @@
-# EdgeLab EL-08C.8C · Simulator acceptance checklist
+# EdgeLab EL-08C.8E · Simulator acceptance checklist
 
 For a dashboard export, follow the [blueprint instructions](EL-08C.8C.md). The V6E2 comparison instructions below apply to **Built-in V6 Control**.
 
@@ -12,9 +12,15 @@ Use **NinjexSwingVwapPortfolioAnnual** for one Playback101 instance and one save
 2. Load Historical ticks for **both MNQ and NQ** for all required expiries, with warm-up and a print at or after 16:00 ET on each included day. Select a Playback range covering the study through 23 December 2026. Pause before 07:00 ET on the first requested date, for example 06:45. For a replay from scratch with the default start, include 30 December 2025 for warm-up and begin before 07:00 ET on 31 December.
 3. Add the annual strategy once on **MNQ 03-26, 5-minute Last**, even on a mid-year resume. Use the platform settings below. Keep the primary chart on 03-26 for the entire run. The chart can go quiet after expiry. Use Output, account positions and the per-contract logs to follow subsequent pairs.
 4. Set account and execution mode to **Playback101**, allow Playback101 orders only, select **LucidFlex50KDaily1200**, **Evaluation** and **Continue after qualification**. Leave Expected account blank. Save one template. A blank annual replay ID is rejected.
-5. For a fresh full run select **Dec31_2025** and a new ID such as **MNQYear02**. Keep strict checking for clean comparisons. If accepting gaps for research, enable **Continue through short gaps (incomplete results)**. The rules below still apply. No setting skips a missing session or permits a rollover with unresolved exposure.
-6. To **resume** a study, keep its ID, first paired session, profile and gap policy. Start before 07:00 ET on its next required date. For example, a checkpoint through 12 June with an incomplete 11 June requires the short-gap option. Expect **Selected MNQ / NQ 09-26** and **next 2026-06-15**. Check net, remaining room and incomplete-day count. Replaying earlier ticks under that ID ignores completed dates.
-7. Check Output for **EL-08C.8C**, **Selected**, the expected next date and **Playback101 simulated orders**. An enabled strategy showing **Observe only** cannot submit. Verify the first expected signal, quantity, native orders and protective brackets before accelerating.
+5. For a fresh full run select **Dec31_2025** and a unique ID. The annual defaults select Playback101, LucidFlex50KDaily1200, Evaluation, Continue after qualification, built-in Control and both recovery options. Order permissions start off and the annual ID starts blank. Check saved templates for older settings.
+6. To resume, keep the original ID, first paired session, blueprint and profile. The saved dates must form a continuous chain. An existing short gap requires the short-gap option. A parked or skipped session requires both switches. Start before 07:00 ET on the next required date. Replaying earlier ticks under that ID ignores completed dates.
+7. Check Output for **EL-08C.8E**, **Selected**, the expected next date and **Playback101 simulated orders**. An enabled strategy showing **Observe only** cannot submit. Verify the first expected signal, quantity, native orders and protective brackets before accelerating.
+
+### July restart example
+
+With a Dec31_2025 study closed through Thursday 16 July 2026, retain the original folder under `Documents/NinjaTrader 8/NinjexData/EdgeLab/V6E/Annual/run-<ID>` and keep a backup outside the run directory. Use the original ID without the `run-` prefix. Leave a pre-blueprint study on **Built-in V6 Control**. Never delete a checkpoint or create a pin to enable a restart.
+
+Check **Last ticks** for both September contracts, especially 10:59 through 12:05 ET on 17 July. The Minute list alone cannot verify tick coverage. Leave the chart anchored to MNQ 03-26. Pause Historical Playback at 06:45 ET on 17 July. Enable the annual instance and verify **Selected MNQ / NQ 09-26**, **next 2026-07-17**, the previous net, remaining room and quality totals before pressing Play. If these differ, stop and check the folder and settings. The first new checkpoint should be `20260717.state`, followed by **Next 2026-07-20 MNQ 09-26**. Keep a record of the build change and the prior partial CSV. Never count two attempts at the same date.
 
 One account lock and one study lock stay held throughout. After each flat Close the strategy checks the next date, announces **Rolled to** on a contract change and opens a separate V6E2 CSV when that pair starts. The first trading dates for the handoffs are 16 March, 15 June, 14 September and 14 December 2026. Keep Playback running across those boundaries. There is no template change or intermediate export. If the run stops, inspect the log, account and saved checkpoints before restarting. Never remove a lock to force another writer.
 
@@ -33,8 +39,8 @@ At **Complete**, confirm flat and save the Playback101 Trades export before rese
 
 ## Install and compare
 
-1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.8C. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
-2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same EL-08C.8C build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
+1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.8E on Annual and EL-08C.8C on single pairs. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
+2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
 3. For cross-version review use EdgeLab comparison and the original Trades exports. Check signals, stop/target distances, fill quantities, prices, execution times, fees, end-of-day balances and discrepancies. Keep reference and forward results separate.
 
 ## Record a pass, failure or untested result for every row
@@ -67,8 +73,21 @@ The strategy cannot detect every missing tick. A jump over a full minute cancels
 
 - NQ drives signals. Up to five missing minutes in total per session can be tolerated. The engine keeps the observed cumulative VWAP, resets its swing comparisons and waits for new complete five-minute windows and model lookbacks. A COpen comparison needs 61 minutes of history. Above the budget new signals stay off until the next session. Risk checks and exits continue.
 - MNQ provides execution prices. Outside named playback a gap invalidates the outstanding signal. A fresh setup can trade after fresh prices return. An open position still needs active supervision. A stopped feed can prevent a timely exit.
-- Strict named Playback101 remains the default. It rejects any missing minute. To continue a named study for research, check **Continue through short gaps (incomplete results)** under Playback101 study. Leave it selected in later segments. The allowance is five missing minutes per feed per day, including the endpoints of each missing interval. Missing session boundaries, skipped days, a larger gap or missing MNQ minutes during pending orders or exposure still prevent advancement. Avoid treating mixed-build results as a validation of one release.
-- When an affected day closes flat, the log records Gap=True and the saved checkpoint has an Incomplete label. Strict loading refuses this history. The strict playback comparison utility intentionally rejects these logs. Count affected sessions separately and keep the CSV with the checkpoint. The option does not recover unobserved VWAP volume, trades or price paths.
+### Annual historical research policies
+
+| Continue through short gaps | Resume after incomplete days | Effect |
+| --- | --- | --- |
+| Off | Ignored | Strict. Stop on the first missing minute. |
+| On | Off | Allow up to five interior missing minutes per feed per day. Halt on missing boundaries, absent days or larger gaps. |
+| On | On | Annual default. Keep the short-gap rule. On a larger gap or partial session, cancel pending ideas and block entries for the rest of that day. |
+
+Single-pair strategies retain their original strict default and short-gap option. These policies do not relax the Sim101 route, account checks or loss limits.
+
+- **Incomplete** records short gaps. **Parked** retains observed fills and stops further entries for that day. A healthy MNQ feed can still manage a protected position through an NQ signal gap. A missing execution minute while exposed or awaiting settlement stops the study.
+- **Skipped** records an entirely absent eligible day with no change to the ledger. Detect it only from the immediately following session after an observed flat close in the same run. A missing close on a partially observed day also requires verified flat settlement. Session timestamps used to record absent boundaries are accounting markers. No prices or fills are invented.
+- A cold start after the opening minute without pre-open data, a start beyond the checkpoint date, a multi-session jump, a missing final close without later evidence, an unresolved order or a failed safety check cannot silently advance the ledger. Disable and reconcile before resuming. A final day without a close remains uncommitted.
+- All affected days have `Gap=True`, a Quality event and a tagged checkpoint. Counts persist across restarts. Treat the study as provisional. Use a separate clean ID for strict comparisons. The parity utility rejects affected logs and mixed builds.
+- To test in an isolated PowerShell 7 process run `pwsh -NoProfile -File tests/SwingVwap/Test-Playback.ps1` from the repository root. Synthetic callbacks verify accounting and routing. Verify actual historical tick coverage and execution separately in NinjaTrader.
 
 ## Sim101 restart recovery
 
