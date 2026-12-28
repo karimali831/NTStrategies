@@ -1,4 +1,4 @@
-# EdgeLab EL-08C.8F · Simulator acceptance checklist
+# EdgeLab EL-08C.8G · Simulator acceptance checklist
 
 For a dashboard export, follow the [blueprint instructions](EL-08C.8C.md). The V6E2 comparison instructions below apply to **Built-in V6 Control**.
 
@@ -100,6 +100,26 @@ Single-pair strategies retain their original strict default and short-gap option
 - A cold start after the opening minute without pre-open data, a start beyond the checkpoint date, a multi-session jump, a missing final close without later evidence, an unresolved order or a failed safety check cannot silently advance the ledger. Disable and reconcile before resuming. A final day without a close remains uncommitted.
 - All affected days have `Gap=True`, a Quality event and a tagged checkpoint. Counts persist across restarts. Treat the study as provisional. Use a separate clean ID for strict comparisons. The parity utility rejects affected logs and mixed builds.
 - To test in an isolated PowerShell 7 process run `pwsh -NoProfile -File tests/SwingVwap/Test-Playback.ps1` from the repository root. Synthetic callbacks verify accounting and routing. Verify actual historical tick coverage and execution separately in NinjaTrader.
+
+## EL-08C.8G · Forward session warm-up
+
+Use a separate forward installation. Leave annual Playback101 on its current build. Warm-up runs automatically only on the armed Sim101 route. It uses the connected NinjaTrader history service or cache. It does not read Databento archives or place historical orders.
+
+### First supervised session
+
+1. Compile the portfolio on the forward VPS. Disconnect Playback, disable copying and verify Sim101 has no exposure or working orders. Check the clock, Eastern time zone and both live feeds. Use the ordinary **NinjexSwingVwapPortfolio** on **MNQ 03-27**, five-minute Last, CME US Index Futures ETH. The fixed secondary instrument is NQ 03-27. Confirm access to NQ Last tick history for a possible recovery.
+2. Aim for 06:45 ET. Use Built-in V6 Control, Sim101 account and execution mode, LucidFlex50KDaily1200, Evaluation. Enable only Allow Sim101 orders. Keep the annual ID empty and Continue after qualification off. Zero losing trades limit means the count cap is disabled. Use Write monitor status for the heartbeat. Verify Output says EL-08C.8G and Sim101 simulated orders.
+3. Confirm Baseline or Carry on the first eligible tick, plus SignalLive from 07:00 ET or Warmup followed by WarmupReady. Confirm recent NQ and MNQ ticks in the monitor. A history event alone cannot verify quotes, working orders or protection. Record a quiet day even if no setup qualifies.
+4. If there is an entry, reconcile the intent, order acknowledgement, actual fill, protective orders, exit and Reconciled event. Keep the strategy connected through 16:00 ET and verify one flat Close. Save the original CSV and the corresponding NinjaTrader Log and Executions. Keep the Safety directory intact.
+
+### Recovery acceptance
+
+- A first baseline still needs an eligible print before 09:30 ET. Only a verified same-day restart can resume later. Recovered means the local ledger and executions matched. It does not establish NQ coverage.
+- A late first NQ print after the opening minute, enabling partway through 07:00 or exceeding the five-minute signal gap budget starts recovery while flat. A brief verified restart keeps the existing saved-minute and short-gap logic. An exposure or unsettled entry prevents a rebuild. Existing exit supervision remains active.
+- The strategy drops the joining minute from the live path. For a 09:10 start the cut is 09:11 ET. From that boundary it buffers live NQ Last prints. After three seconds it requests a same-day [NinjaTrader BarsRequest](https://ninjatrader.com/support/helpguides/nt8/barsrequest.htm) for one-tick Last bars. The historical path uses only 07:00 through 09:10 inclusive, plus a timestamp at or beyond 09:11 to verify the end. Every minute must contain data. Saved completed minutes must match high, low, last, volume and price-volume exactly. This verifies minute coverage and cannot prove that every individual tick was delivered.
+- Live prints received during the request advance signal context only. Only subsequent confirmations can start orders. The history check never reconstructs MNQ quotes, trades, balances or risk. A late start can still produce a Gap or incomplete Close for missing MNQ coverage.
+- The buffer is limited to 200,000 prints and two minutes after the cut. A gap, conflict, timeout or disconnect during warm-up blocks entries for the session on this instance. Check the first diagnostic, the provider and both instruments. Preserve the ledger and reconcile before any restart. If coverage is uncertain, skip the session.
+- On a separate supervised simulator, compare a late start with uninterrupted capture for the same morning. Verify no backdated Candidate, Intent or Fill, compare the first eligible future signal and confirm a same-day restart preserves losses and daily locks. The repository harness exercises synthetic callbacks. Native provider timing and fill behaviour require this platform check.
 
 ## Sim101 restart recovery
 

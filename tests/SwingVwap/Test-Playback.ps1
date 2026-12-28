@@ -91,7 +91,28 @@ namespace NinjaTrader.Data
             return hours.endHour>0;
         }
     }
-    public class Bars { public Instrument Instrument=new Instrument(); public TradingHours TradingHours = new TradingHours(); }
+    public class Bars { public Instrument Instrument=new Instrument(); public TradingHours TradingHours = new TradingHours();
+        public List<DateTime> Times=new List<DateTime>();
+        public List<double> Prices=new List<double>();
+        public int Count { get{return Times.Count;} }
+        public DateTime GetTime(int i){return Times[i];}
+        public double GetClose(int i){return Prices[i];}
+        public long GetVolume(int i){return 1;}
+        public void Add(DateTime t,double price){Times.Add(t);Prices.Add(price);}
+    }
+    public class BarsRequest {
+        public static BarsRequest Last;
+        public Instrument Instrument;
+        public DateTime Start,End;
+        public BarsPeriod BarsPeriod;
+        public TradingHours TradingHours;
+        public Bars Bars=new Bars();
+        public int Disposals;
+        public Action<BarsRequest,ErrorCode,string> Reply;
+        public BarsRequest(Instrument i,DateTime from,DateTime to){Last=this;Instrument=i;Start=from;End=to;}
+        public void Request(Action<BarsRequest,ErrorCode,string> callback){Reply=callback;}
+        public void Dispose(){Disposals++;}
+    }
     public class MarketDataEventArgs { public Instrument Instrument; public long Volume; public DateTime Time; public double Price; public MarketDataType MarketDataType; }
 }
 namespace NinjaTrader.NinjaScript
@@ -517,6 +538,79 @@ namespace NinjaTrader.NinjaScript.Strategies
             string log=Finish(a,true);
             Check(log.Contains(",Reconciled,") && !log.Contains(",Halt,"),log);
             return a.Account;
+        }
+        static int WarmPrice(int m){return m==140?100100:m==150?100050:m==154?100020:100000;}
+        static void PrintPair(NinjexSwingVwapPortfolio a,int m,int seconds=0){
+            a.clock=start.AddMinutes(m).AddSeconds(seconds);
+            a.Tick(1,a.clock,WarmPrice(m));a.Tick(0,a.clock,100000);
+        }
+        static void WarmupChecks(){
+            foreach(string mode in new[]{"valid","gap","truncated","invalid","error","timeout","disconnect","terminated","buffer","changed","restore","late","fills","livegap","partial","loss","outoforder","skipbuffer","stop"}){
+                BarsRequest.Last=null;
+                bool restore=mode=="restore" || mode=="changed" || mode=="late";
+                if(restore){
+                    var seed=Configure(x=>{Sim(x);x.clock=start;});
+                    for(int m=0;m<=30;m++)PrintPair(seed,m);
+                    Finish(seed,true);
+                }
+                var loss=mode=="loss"?CompletedLoss(1,25020):null;
+                int join=mode=="loss"?170:mode=="late"?162:mode=="partial"?0:130;
+                var a=Configure(x=>{Sim(x);if(loss!=null){x.Account=loss;x.SimDailyLossCount=1;}x.clock=start.AddMinutes(mode=="livegap"?0:join).AddSeconds(mode=="partial"?20:0);});
+                if(mode=="livegap")for(int m=0;m<=30;m++)PrintPair(a,m);
+                PrintPair(a,join,30);
+                Check(a.MonitorSnapshot(a.clock).Contains(mode=="loss"?"state=Locked":"state=Warming") && a.MonitorSnapshot(a.clock).Contains("ceiling=0"),mode+" warm gate "+string.Join(" ",a.Output));
+                PrintPair(a,join+1);PrintPair(a,join+1,3);
+                var q=BarsRequest.Last;
+                Check(q!=null && q.Instrument.FullName=="NQ 03-27" && q.Start==start.Date && q.End==start.Date &&
+                    q.BarsPeriod.BarsPeriodType==BarsPeriodType.Tick && q.BarsPeriod.Value==1 &&
+                    q.BarsPeriod.MarketDataType==MarketDataType.Last && q.TradingHours==a.BarsArray[1].TradingHours,"Wrong tick source");
+                q.Bars.Add(start.AddSeconds(-1),1);
+                for(int m=0;m<=join;m++){
+                    if(mode=="gap" && m==20)continue;
+                    if(mode=="outoforder" && m==10)q.Bars.Add(start.AddMinutes(8),25000);
+                    if(mode=="loss" && m==160)q.Bars.Add(start.AddMinutes(160),25000);
+                    q.Bars.Add(start.AddMinutes(m),mode=="invalid" && m==7?0:mode=="changed" && m==2?99:WarmPrice(m)*.25);
+                }
+                if(mode!="truncated")q.Bars.Add(start.AddMinutes(join+1),50000); // witness price must be ignored
+                if(mode=="timeout"){a.clock=a.clock.AddMinutes(3);Pulse(a);}
+                if(mode=="disconnect"){a.Account.Connection.Status=ConnectionStatus.Disconnected;Pulse(a);}
+                if(mode=="terminated"){
+                    Finish(a);q.Reply(q,ErrorCode.NoError,"");Check(q.Disposals==1 && a.orders==0,mode);continue;
+                }
+                if(mode=="fills")a.Account.Executions.Add(new Execution{Time=a.clock});
+                string stop=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E","Safety","Sim101.stop");
+                if(mode=="stop")File.WriteAllText(stop,"test");
+                if(mode=="buffer")PrintPair(a,join+2);
+                q.Reply(q,mode=="error"?(ErrorCode)999:ErrorCode.NoError,"");
+                Check(a.orders==0,mode+" callback sent order");
+                PrintPair(a,join+(mode=="skipbuffer"?3:mode=="buffer"?2:1),5);
+                if(mode=="stop")File.Delete(stop);
+                bool valid=mode=="valid" || mode=="restore" || mode=="buffer" || mode=="livegap" || mode=="partial";
+                if(valid){
+                    for(int m=join+(mode=="buffer"?3:2);m<=160;m++)PrintPair(a,m);
+                    PrintPair(a,160,10);
+                }
+                string log=Finish(a);
+                Check(q.Disposals==1 && log.Contains("EL-08C.8G") && log.Contains(",Warmup,"),mode+log);
+                if(valid)Check(a.orders==1 && log.Contains(",WarmupReady,") && Occurrences(log,",Intent,H ")==1 && !log.Contains(",Halt,"),mode+log);
+                else if(mode=="loss")Check(log.Contains("parked=True") && log.Contains("today=-84.00") &&
+                    log.Contains(",WarmupReady,") && a.orders==0,mode+log);
+                else if(mode=="late")Check(log.Contains(",WarmupReady,") && !log.Contains(",Candidate,") && a.orders==0,mode+log);
+                else Check((mode=="fills" || mode=="stop"?log.Contains(",Halt,"):log.Contains(",WarmupBlocked,")) && a.orders==0 && !log.Contains(",WarmupReady,"),mode+log);
+                if(mode=="gap")Check(log.Contains("07:20 ET"),log);
+            }
+            BarsRequest.Last=null;
+            var early=Configure(x=>{Sim(x);x.clock=start.AddMinutes(-15);});
+            early.clock=start;early.Tick(0,start,100000);
+            Check(early.MonitorSnapshot(start).Contains("state=WaitingForNQ") && early.MonitorSnapshot(start).Contains("ceiling=0"),"Premature readiness");
+            early.Tick(1,start,100000);
+            Check(early.MonitorSnapshot(start).Contains("state=Armed") && Finish(early).Contains(",SignalLive,") && BarsRequest.Last==null,"Early start");
+            var cold=Configure(x=>{Sim(x);x.clock=start.AddMinutes(150);});
+            PrintPair(cold,150);
+            Check(Finish(cold).Contains("No Sim101 baseline") && BarsRequest.Last==null,"Cold start cutoff bypassed");
+            var playback=Start();PrintPair(playback,130);PrintPair(playback,131,4);
+            Check(!Finish(playback).Contains("Warmup") && BarsRequest.Last==null,"Playback requested history");
+            Console.WriteLine("PASS: EL-08C.8G early, late and restored Sim101, request lifecycle, no retroactive entries, history integrity, loss lock, stop and playback isolation");
         }
         static void RestartChecks(){
             // A fresh lower high after the restart should only execute on an unlocked session.
@@ -1669,6 +1763,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             BlueprintChecks(fixtures);
             DeploymentChecks();
             ExecutionChecks();
+            WarmupChecks();
             RestartChecks();
             OvernightChecks();
             FreshnessChecks();
