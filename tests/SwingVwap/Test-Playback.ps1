@@ -1092,12 +1092,50 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Tick(0,at.AddDays(1),100000);
             log=Finish(a);
             Check(log.Contains(",Halt,Missing session") && !log.Contains(",Checkpoint,"),log);
+            a=Segment("auto","LateEnable",recover);
+            a.Tick(0,at.AddMinutes(5),100000);
+            log=Finish(a);
+            Check(log.Contains(",Halt,Late annual start") && !log.Contains(",Checkpoint,"),log);
+            a=Segment("auto","PartialOpen",recover);
+            a.Tick(1,at.AddMinutes(-5),100000);
+            PairedDay(a,first,0,false,0,2,0,2);
+            log=Finish(a);
+            Check(a.orders==0 && log.Contains(",Quality,Parked") && !log.Contains(",Halt,"),log);
+            a=Segment("auto","LongJump",recover);
+            PairedDay(a,first);
+            a.Tick(0,at.AddDays(5),100000);
+            log=Finish(a);
+            Check(log.Contains(",Halt,Missing session") && Occurrences(log,",Checkpoint,")==1,log);
+            a=Segment("auto","HolidayTail",recover);
+            PairedDay(a,first);
+            a.Tick(0,at.AddDays(1),100000);
+            a.Tick(1,at.AddDays(2),100000); // Jan 1 is excluded.
+            PairedDay(a,first.AddDays(3));
+            log=Finish(a);
+            Check(!log.Contains(",Halt,") && Occurrences(log,",Checkpoint,")==3 && a.orders==2,log);
             a=Segment("auto","UnsafeBoundary",recover);
             a.Tick(0,at,100000);
             a.PositionsAccount[6].Quantity=1;
             a.Tick(0,at.AddDays(1),100000);
             log=Finish(a);
             Check(log.Contains(",Halt,Unverified account") && !log.Contains(",Checkpoint,"),log);
+            // A missing Friday close cannot route the first Monday tick back into March.
+            var friday=new DateTime(2026,3,13);
+            using(var seed=new AnnualPlayback(root,"ParkedRoll",AccountPlan.LucidFlex50KDaily1200,"03-26",ReplayStart.Dec30_2025)){
+                while(seed.Next<friday)seed.Record(seed.Next,0,0,0,false);
+            }
+            a=Segment("auto","ParkedRoll",recover);
+            a.Tick(0,friday.AddHours(7),100000);
+            PairedDay(a,friday.AddDays(3),2);
+            a.Change(State.Terminated);
+            var files=Directory.GetFiles(root,"*.csv");
+            Check(files.Length==2 && a.orders==1 && a.submittedSeries[0]==2,"Missing close at rollover");
+            foreach(var file in files){
+                log=File.ReadAllText(file);
+                Check(!log.Contains(",Halt,") && Occurrences(log,",Checkpoint,")==1 &&
+                    log.Contains(file.Contains("03-26-")?",Quality,Parked":"Gap=False Minutes=540"),log);
+                File.Delete(file);
+            }
             Console.WriteLine("PASS: annual gap policies, July resume, incomplete days, exposure and date guards");
         }
         static void AutomaticChecks(){

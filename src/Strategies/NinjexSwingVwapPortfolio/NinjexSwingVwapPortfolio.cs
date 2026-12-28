@@ -791,7 +791,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         global::Ninjex.EdgeLab.Deployment.ReplayStart studyStart;
         global::Ninjex.EdgeLab.Deployment.AnnualPlayback annual;
         int mnqMinute=-1,missingMNQ;
-        bool allowStudyGaps,recoverDays,dataParked,absentDay;
+        bool allowStudyGaps,recoverDays,dataParked,absentDay,observedWarmup;
         protected virtual bool RecoverDaysSetting {get{return false;}}
         string Build {get{return AutomaticPlayback?"EL-08C.8E":"EL-08C.8C";}}
         [NinjaScriptProperty]
@@ -1747,6 +1747,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             Log(now,"Skip",pending.Key+" "+Unavailable);
             pending=null;
         }
+        bool ExecutionGap(DateTime t){
+            return t.Date>day || (t.Date==day && mnqMinute<539 && t.Hour*60+t.Minute-420>mnqMinute+1);
+        }
         void ProcessMarketData(MarketDataEventArgs update){
             if(State!=State.Realtime ||
                 halted || writer==null || update.Instrument==null)return;
@@ -1755,6 +1758,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 // A different subscribed expiry can reveal a skipped session even
                 // when the expected pair never produces a single print.
                 if(update.Time.Date>annual.Next && update.Time.Hour>=7 && update.Time.Hour<16){
+                    // An excluded date before the next scheduled session is not a boundary.
+                    if(recoverDays && update.Time.Date<global::Ninjex.EdgeLab.Deployment.AnnualPlayback.Following(annual.Next))return;
                     foreach(var bars in BarsArray)if(bars.Instrument.FullName==update.Instrument.FullName){
                         try{RecoverBoundary(update.Time);}catch(Exception ex){Fault(update.Time,ex.Message);}
                         if(halted || finished)return;
@@ -1780,9 +1785,16 @@ namespace NinjaTrader.NinjaScript.Strategies
             bool exposed=open>0 || requested>0 || closing;
             // Detect a missing execution minute even if only the signal feed returns.
             // Do this before settlement can release a pending marker.
-            if(recoverDays && (exposed || lease.Pending) &&
-               (t.Date>day || (t.Date==day && minute>mnqMinute+1 && mnqMinute<539))){
+            if(recoverDays && (exposed || lease.Pending) && ExecutionGap(t)){
                 Fault(t,"Missing MNQ minute while an order or position was outstanding");return;
+            }
+            // A late enable is indistinguishable from losing both feeds. Require
+            // a pre-open print or a print in the opening minute on the first date.
+            if(recoverDays && day==DateTime.MinValue && t.Date==annual.Next){
+                if(minute<0)observedWarmup=true;
+                if(minute>0 && !observedWarmup){
+                    Fault(t,"Late annual start. Resume before 07:00 ET on "+annual.Next.ToString("yyyy-MM-dd",inv));return;
+                }
             }
             // Ignore idle ETH ticks. Playback needs an MNQ print to settle.
             // Sim101 also has a wall-clock exit while NinjaTrader is responsive.
@@ -2018,8 +2030,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         Fault(time,"Execution outside selected MNQ pair",false);return;
                     }
                     // An exit callback can arrive before the first Last after a data outage.
-                    if(recoverDays && (requested>0 || open>0 || closing) &&
-                       (time.Date>day || (time.Date==day && time.Hour*60+time.Minute-420>mnqMinute+1 && mnqMinute<539))){
+                    if(recoverDays && (requested>0 || open>0 || closing) && ExecutionGap(time)){
                         Fault(time,"Missing MNQ minute before execution callback",false);return;
                     }
                     string identity=o.Name+"|"+o.FromEntrySignal+"|"+quantity+"|"+price.ToString("R",inv);
