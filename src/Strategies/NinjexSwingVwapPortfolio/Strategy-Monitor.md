@@ -1,8 +1,20 @@
-# EdgeLab Strategy Monitor proposal
+# EdgeLab Strategy Monitor
 
-For review after EL-08C.5. The current strategy has no API dependency.
+The existing V6E2, ELBP1 and Monitor CSV files work without replacing an active strategy. EdgeLab can review a saved file, or follow the V6E folder in a supported desktop browser on the same machine. An old log cannot prove current connection health.
 
-## Workspace
+## Optional status for future instances
+
+With the instance stopped, compile the strategy and turn on **Write Strategy Monitor status** under EdgeLab deployment. It defaults off. Select the normal execution route independently. The strategy never connects to the dashboard or receives commands. A three-second timer coalesces snapshots. A single background writer replaces the matching `.csv.pulse` file in the V6E folder. The pulse has no provider account number, credential, chart path or execution authority. A slow or unavailable writer can leave stale data. It never replaces an event log, safety marker or checkpoint.
+
+Open EdgeLab → Strategy Monitor on that computer. Grant read access only to the V6E directory. Choose the relevant CSV. Keep the dashboard tab open to follow changes. Saving or syncing to your signed-in account is a separate choice. The browser sends bounded batches to the authenticated monitor endpoint. Nothing in NinjaTrader depends on a network request. Disconnecting the dashboard has no effect on orders.
+
+The original filename identifies the segment. Sequence is the one-based CSV event ordinal. A pulse is usable only when its row count matches the complete log prefix and its UTC time is fresh. Replay timestamps remain Eastern market time. Each rollover or restart gets its own log. A stale status cannot establish a flat position. The ceiling is a model upper bound before signal, quote, projected stop and account checks. The simulated open estimate includes the strategy cost allowance.
+
+Run `pwsh -NoProfile -File tests/SwingVwap/Test-Playback.ps1` to check synthetic parity. Verify on an isolated Playback101 instance before relying on observed status. Compare entry, protection, exit and reconciliation against the CSV. Close the dashboard during an exit, reopen it and check continuity. Monitor mode is read-only.
+
+## Design context
+
+
 
 Keep Research as the existing workspace. Add a Strategy Monitor tab with Replay and Live feed views and a run selector. Keep a small running-status link in Research. Retain completed runs for review. Label the data feed and order destination separately so a live feed on Sim101 is always visibly simulated. Mark AccountMonitor as read-only.
 
@@ -14,7 +26,7 @@ Keep Research as the existing workspace. Add a Strategy Monitor tab with Replay 
 | Positions | Side, quantity, average fill, mark and age, open P&L, stop and target coverage, pending changes and time exit status |
 | Outcomes | Link the candidate to order acknowledgements, entry and exit fills, exit reason, costs, net result, remaining room and reconciliation. Keep partial fills and rejected orders visible. |
 
-## Proposed API boundary
+## Original API design considerations
 
 - Explicit opt-in per instance, off by default. The strategy publishes events and periodic snapshots to an authenticated Ninjex API. The dashboard subscribes through the backend. No dashboard commands, strategy polling or order permissions.
 - Use a bounded background queue and batch sends. A slow dashboard, timeout or unavailable API must never delay signal processing, order submission, exits or recovery writes. Preserve the local log. Show sequence gaps and refresh from a snapshot after reconnect.
