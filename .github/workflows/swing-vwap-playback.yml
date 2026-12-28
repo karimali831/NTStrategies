@@ -15,9 +15,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # Other template gitlinks lack .gitmodules entries. Fetch only the tested
+      # paths at the event SHA, without submodule processing or credentials.
+      - name: Fetch strategy and fixtures
+        shell: bash
+        run: |
+          set -eu
+          git init --quiet
+          git fetch --quiet --no-tags --no-recurse-submodules --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout "$GITHUB_SHA" -- src/Strategies/NinjexSwingVwapPortfolio tests/SwingVwap
       - name: Compile strategy with isolated NinjaTrader doubles and run replay checks
         shell: pwsh
         run: ./tests/SwingVwap/Test-Playback.ps1
