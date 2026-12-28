@@ -3,8 +3,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Playback101','Sim101')][string]$Account,
-    [Parameter(Mandatory)][ValidateSet('Status','Stop','Reset')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Status','Stop','Reset','ArchiveEntry')][string]$Action,
     [string]$UserDataDir = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'NinjaTrader 8'),
+    [string]$ExpectedEntry,
     [switch]$VerifiedFlatNoWorkingOrders
 )
 $ErrorActionPreference = 'Stop'
@@ -16,12 +17,24 @@ if ($Action -eq 'Stop') {
     [IO.File]::WriteAllText("$prefix.stop", [datetime]::UtcNow.ToString('o'))
     Write-Warning 'Stop requested. Verify the strategy halted, all orders cancelled and simulator flat in NinjaTrader. Intervene manually if necessary.'
 }
-if ($Action -eq 'Reset') {
+if ($Action -eq 'ArchiveEntry' -or $Action -eq 'Reset') {
+    if ($Action -eq 'ArchiveEntry' -and ($Account -ne 'Playback101' -or $ExpectedEntry -cnotmatch '^EL6(H|COpen|D|E|CMid)[0-9]{14}$')) {
+        throw 'ArchiveEntry requires Playback101 and the exact reviewed entry tag.'
+    }
     if (!$VerifiedFlatNoWorkingOrders) { throw 'Disable all instances, verify the simulator is flat with no working orders and reconcile the logs first.' }
     $lease = [IO.File]::Open("$prefix.lock",[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try {
         $archive = [datetime]::UtcNow.ToString('yyyyMMdd-HHmmss-fffffff')
-        foreach ($suffix in 'pending','stop') {
+        $suffixes = @('pending','stop')
+        if ($Action -eq 'ArchiveEntry') {
+            $detail = [IO.File]::ReadAllText("$prefix.pending")
+            if (!$detail.StartsWith("$ExpectedEntry MNQ ",[StringComparison]::Ordinal)) {
+                throw 'Pending marker differs from the reviewed entry. Reconcile again.'
+            }
+            # Acknowledging one entry never releases an independent emergency stop.
+            $suffixes = @('pending')
+        }
+        foreach ($suffix in $suffixes) {
             $file = "$prefix.$suffix"
             if (Test-Path -LiteralPath $file -PathType Leaf) {
                 [IO.File]::Move($file,"$file.$archive.reviewed")

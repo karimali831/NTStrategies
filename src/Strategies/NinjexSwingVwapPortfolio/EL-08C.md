@@ -1,4 +1,4 @@
-# EdgeLab EL-08C.8E · Simulator acceptance checklist
+# EdgeLab EL-08C.8F · Simulator acceptance checklist
 
 For a dashboard export, follow the [blueprint instructions](EL-08C.8C.md). The V6E2 comparison instructions below apply to **Built-in V6 Control**.
 
@@ -6,21 +6,33 @@ This build only places simulated orders on Playback101 or Sim101. The monitor an
 
 ## Automatic annual playback
 
-Use **NinjexSwingVwapPortfolioAnnual** for one Playback101 instance and one saved template. This is the 2025–26 paired study. The [five contract windows](EL-08A.md#annual-paired-historical-playback) run from 03-26 through 03-27. For shorter runs the original single-pair templates remain available.
+Use one annual strategy instance on Playback101. Pick the primary contract for the next uncompleted session. This is the 2025–26 paired study. The [five contract windows](EL-08A.md#annual-paired-historical-playback) run from 03-26 through 03-27. For shorter runs the original single-pair templates remain available.
 
 1. Pause Playback. Save any existing reports and back up the annual study folder before changing builds. Confirm Playback101 is flat with no working orders, turn off downstream copying, disable the previous strategies and compile the replacement file once. Leave all other Playback101 order strategies disabled.
 2. Load Historical ticks for **both MNQ and NQ** for all required expiries, with warm-up and a print at or after 16:00 ET on each included day. Select a Playback range covering the study through 23 December 2026. Pause before 07:00 ET on the first requested date, for example 06:45. For a replay from scratch with the default start, include 30 December 2025 for warm-up and begin before 07:00 ET on 31 December.
-3. Add the annual strategy once on **MNQ 03-26, 5-minute Last**, even on a mid-year resume. Use the platform settings below. Keep the primary chart on 03-26 for the entire run. The chart can go quiet after expiry. Use Output, account positions and the per-contract logs to follow subsequent pairs.
+3. Pick the matching annual strategy and **5-minute Last** primary from the table below. Leave the primary unchanged during continuous playback. Each strategy includes the later pairs and rolls automatically. The single-contract strategies without Annual in the name have different behaviour.
 4. Set account and execution mode to **Playback101**, allow Playback101 orders only, select **LucidFlex50KDaily1200**, **Evaluation** and **Continue after qualification**. Leave Expected account blank. Save one template. A blank annual replay ID is rejected.
 5. For a fresh full run select **Dec31_2025** and a unique ID. The annual defaults select Playback101, LucidFlex50KDaily1200, Evaluation, Continue after qualification, built-in Control and both recovery options. Order permissions start off and the annual ID starts blank. Check saved templates for older settings.
 6. To resume, keep the original ID, first paired session, blueprint and profile. The saved dates must form a continuous chain. An existing short gap requires the short-gap option. A parked or skipped session requires both switches. Start before 07:00 ET on the next required date. Replaying earlier ticks under that ID ignores completed dates.
-7. Check Output for **EL-08C.8E**, **Selected**, the expected next date and **Playback101 simulated orders**. An enabled strategy showing **Observe only** cannot submit. Verify the first expected signal, quantity, native orders and protective brackets before accelerating.
+7. Check Output for **EL-08C.8F**, **Selected**, the expected next date and **Playback101 simulated orders**. An enabled strategy showing **Observe only** cannot submit. Verify the first expected signal, quantity, native orders and protective brackets before accelerating.
+
+### Choose the primary when enabling an instance
+
+| Next session in the saved schedule | Annual strategy | Primary | Series |
+|---|---|---|---|
+| 30 Dec 2025 to 13 Mar 2026 | NinjexSwingVwapPortfolioAnnual | MNQ 03-26 | 10 |
+| 16 Mar to 12 Jun 2026 | NinjexSwingVwapPortfolioAnnual0626 | MNQ 06-26 | 8 |
+| 15 Jun to 11 Sep 2026 | NinjexSwingVwapPortfolioAnnual0926 | MNQ 09-26 | 6 |
+| 14 Sep to 11 Dec 2026 | NinjexSwingVwapPortfolioAnnual1226 | MNQ 12-26 | 4 |
+| 14 to 23 Dec 2026 | NinjexSwingVwapPortfolioAnnual0327 | MNQ 03-27 | 2 |
+
+The chart must match the strategy name. Use CME US Index Futures ETH, On bar close and Bars required to trade 1. The checkpoint controls the next eligible pair. Starting on a later contract cannot skip missing checkpoints. A previously loaded earlier primary can continue across rolls if it has sufficient history. An expired primary without bars can cause NinjaTrader to ignore managed orders. The annual guard halts before recording an intent or marking the session complete when this happens. Load warm-up bars on the correct primary and replay the uncompleted date. Never lower the threshold to bypass this check.
 
 ### July restart example
 
 With a Dec31_2025 study closed through Thursday 16 July 2026, retain the original folder under `Documents/NinjaTrader 8/NinjexData/EdgeLab/V6E/Annual/run-<ID>` and keep a backup outside the run directory. Use the original ID without the `run-` prefix. Leave a pre-blueprint study on **Built-in V6 Control**. Never delete a checkpoint or create a pin to enable a restart.
 
-Check **Last ticks** for both September contracts, especially 10:59 through 12:05 ET on 17 July. The Minute list alone cannot verify tick coverage. Leave the chart anchored to MNQ 03-26. Pause Historical Playback at 06:45 ET on 17 July. Enable the annual instance and verify **Selected MNQ / NQ 09-26**, **next 2026-07-17**, the previous net, remaining room and quality totals before pressing Play. If these differ, stop and check the folder and settings. The first new checkpoint should be `20260717.state`, followed by **Next 2026-07-20 MNQ 09-26**. Keep a record of the build change and the prior partial CSV. Never count two attempts at the same date.
+Check **Last ticks** for both September contracts, especially 10:59 through 12:05 ET on 17 July. The Minute list alone cannot verify tick coverage. Use **NinjexSwingVwapPortfolioAnnual0926** on **MNQ 09-26**. It includes the December and March pairs. Pause Historical Playback at 06:45 ET on 17 July. Enable the annual instance and verify **Selected MNQ / NQ 09-26**, **next 2026-07-17**, the previous net, remaining room and quality totals before pressing Play. If these differ, stop and check the folder and settings. The first new checkpoint should be `20260717.state`, followed by **Next 2026-07-20 MNQ 09-26**. Keep a record of the build change and the prior partial CSV. Never count two attempts at the same date.
 
 One account lock and one study lock stay held throughout. After each flat Close the strategy checks the next date, announces **Rolled to** on a contract change and opens a separate V6E2 CSV when that pair starts. The first trading dates for the handoffs are 16 March, 15 June, 14 September and 14 December 2026. Keep Playback running across those boundaries. There is no template change or intermediate export. If the run stops, inspect the log, account and saved checkpoints before restarting. Never remove a lock to force another writer.
 
@@ -28,8 +40,8 @@ At **Complete**, confirm flat and save the Playback101 Trades export before rese
 
 ### Native checks for the first annual run
 
-- Verify all ten series load and the active pair has fresh quotes and bars. Verify that the orders, protection and timed exit use the selected MNQ expiry after rollover. Check the first rollover in NinjaTrader before relying on unattended operation. The synthetic harness checks routing but cannot prove native data subscription, fill or performance behaviour.
-- NinjaTrader recommends [fixed series declarations during Configure](https://static.ninjatrader.com/support/helpGuides/nt8/adddataseries.htm). The annual template loads nine secondary series alongside the fixed primary chart. Quotes, positions and orders use the selected series index. Only the recorded expiry pairs and dates are supported. Extending the study requires reviewing the fixed subscriptions and calendar.
+- Verify all series in the selected row load and the active pair has fresh quotes and bars. Verify that the orders, protection and timed exit use the selected MNQ expiry after rollover. Check the first rollover in NinjaTrader before relying on unattended operation. The synthetic harness checks routing but cannot prove native data subscription, fill or performance behaviour.
+- NinjaTrader recommends [fixed series declarations during Configure](https://static.ninjatrader.com/support/helpGuides/nt8/adddataseries.htm). Each annual type fixes its subscriptions at compile time. Quotes, positions and orders use the selected series index. Only the recorded expiry pairs and dates are supported. Extending the study requires reviewing the fixed subscriptions and calendar.
 
 ## Preserve a manual run
 
@@ -39,7 +51,7 @@ At **Complete**, confirm flat and save the Playback101 Trades export before rese
 
 ## Install and compare
 
-1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.8E on Annual and EL-08C.8C on single pairs. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
+1. With instances disabled and the simulator flat, back up the old file outside the source tree. Replace the single strategy file and compile in NinjaTrader 8. Check Output for EL-08C.8F on Annual and EL-08C.8C on single pairs. Select Eastern time, matching MNQ and NQ expiries, MNQ five-minute Last, CME US Index Futures ETH, On bar close, Wait until flat, strategy quantity, Per entry execution brackets and StopCancelClose for order errors. Record the native connection-loss setting. Disable exit on session close.
 2. Use Playback101 with only its own permission enabled. Use the 50K daily-limit profile, Evaluation, Continue after qualification and the original first paired session. Start before 07:00 ET. First compare a short slower run through the January 5 close with a Max run on the **same build**. Follow [the comparison procedure](EL-08B.md). Use different IDs, identical dates, warm-up and data. The comparator intentionally rejects mixed builds.
 3. For cross-version review use EdgeLab comparison and the original Trades exports. Check signals, stop/target distances, fill quantities, prices, execution times, fees, end-of-day balances and discrepancies. Keep reference and forward results separate.
 
@@ -142,6 +154,16 @@ Alternatively create the exact empty file printed in Output, usually `NinjexData
 The strategy requests a shutdown for its own simulated exposure when the route is valid and positions agree. Native order errors use NinjaTrader StopCancelClose. A position disagreement requires reconciliation. It cannot submit an exit through a disconnected route. It never takes over an existing position.
 
 After a halt, disable all instances. Verify the account, instrument, order history, positions, working orders, fills and last completed checkpoint. Resolve any outstanding exposure manually. Only once flat with no working orders and a reviewed history, archive the failure markers.
+
+For a **single reviewed Playback101 entry** use the following from the updated repository root. Copy the exact first token from the pending file after matching it to the reviewed signal. The helper takes the exclusive simulator lock, checks the tag, and renames just that file with a timestamp and a .reviewed suffix. Disconnecting Playback or recompiling leaves the marker in place. The helper cannot inspect NinjaTrader.
+
+```powershell
+$helper = './tests/SwingVwap/Set-SimulatorStop.ps1'
+& $helper -Account Playback101 -Action Status
+& $helper -Account Playback101 -Action ArchiveEntry -ExpectedEntry '<reviewed signal tag>' -VerifiedFlatNoWorkingOrders
+```
+
+Stop if either status flag remains true. An emergency stop needs separate review. Only use the following broader reset if you also intend to release the emergency stop after review.
 
 ```powershell
 & $helper -Account Playback101 -Action Reset -VerifiedFlatNoWorkingOrders
