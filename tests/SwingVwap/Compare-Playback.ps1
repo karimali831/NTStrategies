@@ -28,8 +28,8 @@ function Read-ReplaySample([string]$Path, [bool]$Exported=$false) {
         # Preserve every other header field, including version and initial equity.
         $builtin='|H|COpen|D|E|CMid| '
         $portable='|H|COpen|CMid|D|E| '
-        if ($settings -cnotmatch ' seconds=10 EL-08C\.8[CE] mode=Playback101 .* incompleteDays=0 autoPairs=True( |$)') {
-            throw "Expected a complete EL-08C.8C or EL-08C.8E annual replay with 10 second delay in $Path"
+        if ($settings -cnotmatch ' seconds=10 EL-08C\.8[CEF] mode=Playback101 .* incompleteDays=0 autoPairs=True( |$)') {
+            throw "Expected a complete EL-08C.8C, EL-08C.8E or EL-08C.8F annual replay with 10 second delay in $Path"
         }
         if ($Exported) {
             $pin=' blueprint=ELBP1 (BP-[A-Z0-9]{4,32} r[1-9]\d* [a-f0-9]{64}) sourceStudy=[1-9]\d* plan=Control research$'
