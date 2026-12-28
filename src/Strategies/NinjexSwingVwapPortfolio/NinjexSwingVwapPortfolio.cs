@@ -1,4 +1,4 @@
-// EdgeLab EL-08C.8F annual playback. Frozen V6E.2 signals. MNQ 5-minute Last chart.
+// EdgeLab EL-08C.8G Sim101 / EL-08C.8F annual playback. Frozen V6E.2 signals. MNQ 5-minute Last chart.
 // Only Playback101 and Sim101 can send simulated orders. Preflight and account monitoring never submit.
 // Keep the expiry in sync with the hard-coded secondary NQ series below.
 using System;
@@ -799,7 +799,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         int mnqMinute=-1,missingMNQ;
         bool allowStudyGaps,recoverDays,dataParked,absentDay,observedWarmup;
         protected virtual bool RecoverDaysSetting {get{return false;}}
-        string Build {get{return AutomaticPlayback?"EL-08C.8F":"EL-08C.8C";}}
+        string Build {get{return AutomaticPlayback?"EL-08C.8F":simClock?"EL-08C.8G":"EL-08C.8C";}}
         [NinjaScriptProperty]
         [Display(Name="Continue through short gaps (incomplete results)", GroupName="Playback101 study", Order=4)]
         public bool AllowStudyGaps {get;set;}
@@ -898,7 +898,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             return global::Ninjex.EdgeLab.Deployment.AccountLedger.Digest(
                 "EL08C2|Sim101|"+boundConnectionName+"|"+contract+"|"+policy.Plan+"|"+policy.Phase+"|"+lossCap);
         }
-        bool simReady;
+        bool simReady,signalLive;
         int simTrades,simWins,simLosses,lossCap,discardThrough=-1;
         double priorTradeNet;
         readonly HashSet<string> simFills=new HashSet<string>();
@@ -942,7 +942,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             else File.Move(temp,recoveryFile);
         }
         void BeginSimSession(DateTime t){
-            simReady=false;lossCap=SimDailyLossCount;
+            simReady=false;signalLive=false;lossCap=SimDailyLossCount;
             if(lossCap<0 || lease==null || lease.Pending || !AccountFlat() || string.IsNullOrWhiteSpace(boundConnectionName))
                 throw new InvalidDataException("Check Sim101 plan, route, pending orders and exposure before recovery");
             recoveryFile=Path.Combine(Path.GetDirectoryName(lease.StopPath),"Sim101.session");
@@ -1120,6 +1120,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                         }
                         if(problem!=null){Fault(now,"Supervisor - "+problem);return;}
                         if(simClock){
+                            if(warm!=null && now>=warm.Deadline)BlockWarmup(now,"NQ history timeout");
                             Supervise(now);
                             if(!halted && simReady && !closedDay && now>=day.AddHours(16))
                                 FinishSession(now);
@@ -1374,7 +1375,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=AutomaticPlayback;AllowStudyGaps=AutomaticPlayback;SimDailyLossCount=0;
                 Description=AutomaticPlayback?Build+" | Playback101 only | MNQ "+Pairs[FirstPair]+" chart | automatic MNQ/NQ rollover":
-                    "EL-08C.8C | Swing VWAP V6 | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
+                    "EL-08C.8G | Swing VWAP V6 | "+Expiry+" | 5 min | Sim orders only. Preflight and AccountMonitor are read-only.";
                 Mode=AutomaticPlayback?global::Ninjex.EdgeLab.Deployment.ExecutionRoute.Playback101:
                     global::Ninjex.EdgeLab.Deployment.ExecutionRoute.ObserveOnly;
                 Profile=AutomaticPlayback?global::Ninjex.EdgeLab.Deployment.AccountPlan.LucidFlex50KDaily1200:
@@ -1464,13 +1465,13 @@ namespace NinjaTrader.NinjaScript.Strategies
                 StartPulse();
                 if(armed){
                     Print(Name+" | Emergency stop file | "+lease.StopPath);
-                    if(simClock)CheckCalendar(EasternNow());
+                    if(simClock){simEnabled=EasternNow();CheckCalendar(simEnabled);}
                     watchdog=new System.Threading.Timer(QueueSafetyCheck,null,250,250);
                 }
             }else if(State==State.Terminated){
                 if(pulseTimer!=null){pulseTimer.Dispose();pulseTimer=null;}
                 lock(safetySync){
-                    armed=false;
+                    armed=false;ReleaseWarmup();
                     if(watchdog!=null){watchdog.Dispose();watchdog=null;}
                     if(lease!=null){
                         if(lease.Pending)Print(Name+" | RECONCILE simulator positions and orders. Unresolved entry marker retained.");
@@ -1545,11 +1546,11 @@ namespace NinjaTrader.NinjaScript.Strategies
             string status=halted?"Halted":finished?"Complete":!connected?"Disconnected":monitoring?"ReadOnly":
                 !armed?"Observe":closing?"TimeExit":requested>0?"EntryPending":open>0?"InPosition":
                 lease!=null && lease.Pending?"Reconciling":closedDay?"Closed":locked?"Locked":
-                day==DateTime.MinValue?"Waiting":pending!=null?"SignalPending":"Armed";
+                warm!=null?"Warming":day==DateTime.MinValue?"Waiting":simReady && !signalLive?"WaitingForNQ":pending!=null?"SignalPending":"Armed";
             string result=string.Format(inv,"ELM1 utc={0} rows={1} state={2} connected={3} route={4} build={5} phase={6} nq={7:yyyyMMddHHmmss} mnq={8:yyyyMMddHHmmss}",
                 new DateTimeOffset(now).ToUnixTimeMilliseconds(),logRows,status,connected,route,Build,policy.Phase,lastNQ,lastMNQ);
             if(monitoring || !armed || halted)return result;
-            int ceiling=locked || closedDay || finished || day==DateTime.MinValue || !connected || open>0 ||
+            int ceiling=warm!=null || (simReady && !signalLive) || locked || closedDay || finished || day==DateTime.MinValue || !connected || open>0 ||
                 requested>0 || closing || lease.Pending ? 0 : Rules.Size(Policy,policy.Funded,Room(),net-starting,1);
             result+=string.Format(inv," ceiling={0} open={1} pending={2} side={3} covered={4} today={5} parked={6} dataParked={7} qualified={8}",
                 ceiling,open,Math.Max(0,requested-received),direction,open>0 && book!=null && book.Covered(open),net-starting,parked,dataParked,qualified);
@@ -1627,7 +1628,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         void Fault(DateTime time,string why,bool requestClose=true){
             if(halted)return;
             bool shutdown=armed && lease!=null && lease.Pending;
-            halted=true;armed=false;pending=null;
+            halted=true;armed=false;pending=null;ReleaseWarmup();
             try {Log(time,"Halt",why);} catch(Exception) {}
             Print(Name+" halted | "+why+(annual==null?"":" | saved "+annual.Coverage+" | next "+annual.Next.ToString("yyyy-MM-dd",inv)));
             if(!shutdown)return;
@@ -1644,6 +1645,160 @@ namespace NinjaTrader.NinjaScript.Strategies
         // OnMarketData is the only source of trades. Chart times are bar-end times.
         // Do not replay bar closes or cumulative chart volume into the engine.
         protected override void OnBarUpdate() {}
+
+        // One detached snapshot per attempt. Only the strategy thread can publish
+        // it. The provider callback cannot touch an account, writer or live engine.
+        sealed class NqSnapshot {
+            public readonly SignalEngine Engine=new SignalEngine();
+            public readonly List<string> Minutes=new List<string>();
+            public string Error;
+            public void Read(Bars bars,DateTime cut){
+                DateTime begin=cut.Date.AddHours(7),previous=DateTime.MinValue;
+                int next=0,hi=0,lo=0,last=0;
+                long qty=0,pv=0;
+                int count=bars.Count;
+                for(int i=0;i<count;i++){
+                    DateTime time=bars.GetTime(i);
+                    if(time<begin)continue;
+                    if(time.Date!=begin.Date)throw new InvalidDataException("Missing same-day NQ boundary");
+                    if(time<previous)throw new InvalidDataException("Unordered NQ ticks");
+                    previous=time;
+                    int minute=(int)(time-begin).TotalMinutes;
+                    if(minute!=next){
+                        if(qty>0){
+                            Engine.Push(next,hi,lo,last,qty,pv); // discard every historical idea
+                            Minutes.Add(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2},{3},{4},{5}",next,hi,lo,last,qty,pv));
+                            next++;qty=pv=0;
+                        }
+                        if(begin.AddMinutes(next)==cut)return; // boundary witness only
+                        if(minute!=next)throw new InvalidDataException("Missing NQ minute "+begin.AddMinutes(next).ToString("HH:mm",CultureInfo.InvariantCulture)+" ET");
+                    }
+                    double price=bars.GetClose(i)*4;
+                    long volume=bars.GetVolume(i);
+                    if(!(price>0 && price<=int.MaxValue && price==Math.Truncate(price)) || volume<=0)
+                        throw new InvalidDataException("Invalid NQ tick at "+time.ToString("HH:mm:ss",CultureInfo.InvariantCulture));
+                    last=(int)price;
+                    hi=qty==0?last:Math.Max(hi,last);
+                    lo=qty==0?last:Math.Min(lo,last);
+                    checked{qty+=volume;pv+=last*volume;}
+                }
+                throw new InvalidDataException("NQ history ends early. First unverified minute "+begin.AddMinutes(next).ToString("HH:mm",CultureInfo.InvariantCulture)+" ET");
+            }
+        }
+        struct LivePrint {
+            public DateTime Time;
+            public double Price;
+            public long Volume;
+            public bool Late;
+        }
+        sealed class Warmup {
+            public DateTime Cut,Deadline;
+            public readonly List<LivePrint> Buffer=new List<LivePrint>();
+            public volatile NqSnapshot Result;
+            public BarsRequest Request;
+            int claimed;
+            public void Cancel(){
+                // Whichever side owns the request disposes it, including late callbacks.
+                if(System.Threading.Interlocked.Exchange(ref claimed,1)==0 && Request!=null)DisposeRequest();
+            }
+            void DisposeRequest(){
+                // Teardown must not interrupt the account watchdog or lease cleanup.
+                try{Request.Dispose();}catch(Exception){}
+            }
+            public void Receive(BarsRequest source,ErrorCode code,string message){
+                if(System.Threading.Interlocked.Exchange(ref claimed,1)!=0)return;
+                var result=new NqSnapshot();
+                try{
+                    if(code!=ErrorCode.NoError || source==null || source.Bars==null)
+                        result.Error="NQ tick request failed "+code;
+                    else result.Read(source.Bars,Cut);
+                }catch(InvalidDataException ex){result.Error=ex.Message;}
+                catch(Exception){result.Error="Invalid NQ history";}
+                finally{DisposeRequest();}
+                Result=result;
+            }
+        }
+        Warmup warm;
+        DateTime simEnabled;
+        void ReleaseWarmup(){
+            var old=warm;warm=null;
+            if(old!=null)old.Cancel();
+        }
+        void BlockWarmup(DateTime t,string reason){
+            ReleaseWarmup();
+            Log(t,"WarmupBlocked",reason);
+            ParkData(t,reason);
+        }
+        // Called only for Sim101 NQ Last, after session and account reconciliation.
+        bool WarmSignal(DateTime t,int minute,double price,long volume,bool late,bool exposed){
+            if(dataParked)return true;
+            if(warm==null){
+                int gap=minute-activeMinute-1;
+                bool partial=activeMinute<0 && (minute>0 || simEnabled>day.AddHours(7) && simEnabled<=t);
+                if(!partial && (gap<=0 || engine.Missing+gap<=SignalEngine.GapBudget))return false;
+                pending=null;
+                if(exposed || lease.Pending || !AccountFlat()){
+                    BlockWarmup(t,"NQ recovery unavailable during exposure or settlement");return true;
+                }
+                // Drop the joining minute. Collect every live print from the next
+                // minute while waiting for history covering the exclusive prefix.
+                DateTime cut=day.AddMinutes(421+minute);
+                if(cut>=day.AddHours(16) || !Recent(EasternNow(),t)){
+                    BlockWarmup(t,"Stale NQ start or insufficient time before close");return true;
+                }
+                warm=new Warmup{Cut=cut,Deadline=cut.AddMinutes(2)};
+                string notice="Rebuilding NQ Last from 07:00 to "+cut.ToString("HH:mm",inv)+" ET exclusive. Entries paused.";
+                Log(t,"Warmup",notice);Print(Name+" | "+notice);
+                return true;
+            }
+            DateTime now=EasternNow();
+            var job=warm;
+            if(now>=job.Deadline){BlockWarmup(t,"NQ history timeout");return true;}
+            if(t<job.Cut)return true;
+            int count=job.Buffer.Count;
+            DateTime prior=count==0?job.Cut:job.Buffer[count-1].Time;
+            if(count>=200000 || minute>prior.Hour*60+prior.Minute-420+(count==0?0:1)){
+                BlockWarmup(t,"NQ live buffer full or missing a minute during recovery");return true;
+            }
+            job.Buffer.Add(new LivePrint{Time=t,Price=price,Volume=volume,Late=late});
+            if(job.Request==null && t>=job.Cut.AddSeconds(3)){
+                try{
+                    var series=BarsArray[signalIndex];
+                    job.Request=new BarsRequest(series.Instrument,day,day);
+                    job.Request.TradingHours=series.TradingHours;
+                    job.Request.BarsPeriod=new BarsPeriod{BarsPeriodType=BarsPeriodType.Tick,Value=1,MarketDataType=MarketDataType.Last};
+                    job.Request.Request(job.Receive);
+                }catch(Exception){BlockWarmup(t,"NQ tick request unavailable");}
+                return true;
+            }
+            var snapshot=job.Result;
+            if(snapshot==null)return true;
+            if(snapshot.Error!=null){BlockWarmup(t,snapshot.Error);return true;}
+            foreach(string line in history){
+                int index=int.Parse(line.Split(',')[0],inv);
+                if(index>=snapshot.Minutes.Count || snapshot.Minutes[index]!=line){
+                    BlockWarmup(t,"Saved NQ minute differs at "+day.AddMinutes(420+index).ToString("HH:mm",inv)+" ET");return true;
+                }
+            }
+            lease.CheckStop();
+            if(!Recent(now,t) || now.Date!=day || now>=day.AddHours(16) || GateProblem()!=null ||
+                lease.Pending || exposed || !AccountFlat()){
+                BlockWarmup(t,"Check Sim101 route, clock and exposure before resuming");return true;
+            }
+            VerifyFills();
+            engine=snapshot.Engine;history.Clear();history.AddRange(snapshot.Minutes);
+            activeMinute=discardThrough=-1;firstQty=bucketQty=bucketPV=0;
+            minutesCaptured=history.Count;pending=null;
+            foreach(var tick in job.Buffer)
+                Capture(tick.Time.Hour*60+tick.Time.Minute-420,tick.Price,tick.Volume,tick.Late);
+            // All confirmations through this live tick were context only.
+            ReleaseWarmup();signalLive=true;
+            SaveSession(true);
+            string detail="NQ history verified. "+snapshot.Minutes.Count+" minutes rebuilt through "+
+                job.Cut.AddMinutes(-1).ToString("HH:mm",inv)+" ET. Only new live signals are eligible.";
+            Log(t,"WarmupReady",detail);Print(Name+" | "+detail);
+            return true;
+        }
 
         int activeMinute=-1, bucketHigh,bucketLow,bucketLast;
         long bucketQty,bucketPV,firstQty;
@@ -1670,7 +1825,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             firstQty=size;firstPrice=price;
             bucketQty=bucketPV=0;activeMinute=minute;minutesCaptured++;
-            if(simReady && !lease.Pending)SaveSession(true);
+            if(simReady && warm==null && !lease.Pending)SaveSession(true);
             // Include the first price in the range even if every following print is late.
             bucketLast=bucketHigh=bucketLow=price;
             return engine.Push(minute,price,price,price,size,checked(price*size));
@@ -1698,6 +1853,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             Print(Name+" | "+day.ToString("yyyy-MM-dd",inv)+" | "+why+" No more entries this session.");
         }
         void BeginDay(DateTime t){
+            ReleaseWarmup();
             mnqMinute=-1;missingMNQ=0;activeMinute=-1;bucketQty=bucketPV=0;lateNQ=lateMNQ=minutesCaptured=0;
             Log(t,"Session","07:00-16:00 ET");
             day=t.Date;engine=new SignalEngine();starting=net;parked=false;closedDay=false;pending=null;
@@ -1745,6 +1901,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         // Called under safetySync by the MNQ clock or the Sim101 watchdog.
         void FinishSession(DateTime t){
             if(halted || closedDay || day==DateTime.MinValue)return;
+            if(warm!=null)BlockWarmup(t,"NQ warm-up incomplete at close");
             if(armed){
                 string issue=GateProblem();
                 if(issue==Unavailable)return;
@@ -1848,6 +2005,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         void DropOfflineIdea(DateTime now){
             if(!simClock)return;
+            if(warm!=null)BlockWarmup(now,"Disconnected during NQ recovery");
             bidAt=askAt=DateTime.MinValue;
             if(pending==null)return;
             Log(now,"Skip",pending.Key+" "+Unavailable);
@@ -1963,7 +2121,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                     }
                     BeginDay(t);
                 }
-                if(simReady && series==1 && minute<=discardThrough)return;
+                if(simReady && series==1 && minute>=0 && minute<540){
+                    if(WarmSignal(t,minute,update.Price,update.Volume,late,exposed))return;
+                    if(minute<=discardThrough)return;
+                }
                 if(minute>=0 && minute<540){
                     int prior=series==0?mnqMinute:activeMinute;
                     int missing=minute-prior-1;
@@ -1996,6 +2157,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                     bool enough=engine.Enough;
                     SignalEngine.Idea idea=Capture(minute,update.Price,update.Volume,late);
                     if(dataParked)return;
+                    if(simReady && !signalLive && engine.Enough){
+                        signalLive=true;
+                        string notice=minute==0?"NQ live from 07:00 ET.":"NQ live with saved context. Missing minutes="+engine.Missing;
+                        Log(t,"SignalLive",notice);Print(Name+" | "+notice);
+                    }
                     if(!engine.Enough){
                         if(enough)Log(t,"Gap","NQ missing-minute budget exceeded. No more signals today.");
                         pending=null;return;

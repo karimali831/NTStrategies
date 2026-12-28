@@ -2,6 +2,19 @@
 
 The existing V6E2, ELBP1 and Monitor CSV files work without replacing an active strategy. EdgeLab can review a saved file, or follow the V6E folder in a supported desktop browser on the same machine. An old log cannot prove current connection health.
 
+## Forward signal history
+
+EL-08C.8G records the latest Sim101 NQ context separately from execution status. A new Session resets the display. A saved snapshot describes the last recorded event only.
+
+| Event | Interpretation |
+| --- | --- |
+| SignalLive | Normal live capture or a short restart with saved context. Check the reported gap count. |
+| Warmup | Entry ideas have been cleared. The strategy is collecting live ticks and verifying an earlier NQ interval. |
+| WarmupReady | The rebuilt minutes and buffered live prints are in the model. Only later confirmations may produce new entries. |
+| WarmupBlocked | Read the reason and the accompanying Gap. Check provider history, connection and the simulator before retrying. |
+
+The optional heartbeat reports WaitingForNQ or Warming with a zero size ceiling. Daily locks and safety states take precedence. Verify the heartbeat is current and independently check the account, bid/ask and protective orders in NinjaTrader.
+
 ## Annual replay entry diagnostics
 
 EL-08C.8F writes the primary expiry in the startup detail. A primary readiness halt happens before the entry marker is created. For a restart, use the [annual contract table](EL-08C.md#choose-the-primary-when-enabling-an-instance). Annual instances enable native order tracing in NinjaScript Output. Read the first warning for the matching entry tag.
