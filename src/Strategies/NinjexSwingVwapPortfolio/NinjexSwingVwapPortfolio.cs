@@ -1344,6 +1344,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if(State==State.SetDefaults){
                 Name="NinjexSwingVwapPortfolio"+(AutomaticPlayback?"Annual":HistoricalPair?Expiry.Replace("-",""):"");
                 Blueprint=global::Ninjex.EdgeLab.Deployment.V6Blueprint.BuiltIn;
+                WriteMonitorStatus=false;
                 AnnualReplayId=string.Empty;
                 FirstPairedSession=global::Ninjex.EdgeLab.Deployment.ReplayStart.Dec31_2025;
                 ContinueEvaluation=AutomaticPlayback;AllowStudyGaps=AutomaticPlayback;SimDailyLossCount=0;
@@ -1408,7 +1409,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 boundConnectionName=boundConnection==null || boundConnection.Options==null?null:boundConnection.Options.Name;
                 if(monitoring){
                     Print(Name+" | EL-08C.8C monitor log | "+OpenLog());
-                    StartMonitor(dir);return;
+                    StartMonitor(dir);StartPulse();return;
                 }
                 string problem=GateProblem();
                 if(route==global::Ninjex.EdgeLab.Deployment.ExecutionRoute.PropPreflight){
@@ -1435,12 +1436,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if(problem!=null && lease!=null){lease.Dispose();lease=null;}
                 armed=problem==null;
                 StartSegment(problem);
+                StartPulse();
                 if(armed){
                     Print(Name+" | Emergency stop file | "+lease.StopPath);
                     if(simClock)CheckCalendar(EasternNow());
                     watchdog=new System.Threading.Timer(QueueSafetyCheck,null,250,250);
                 }
             }else if(State==State.Terminated){
+                if(pulseTimer!=null){pulseTimer.Dispose();pulseTimer=null;}
                 lock(safetySync){
                     armed=false;
                     if(watchdog!=null){watchdog.Dispose();watchdog=null;}
@@ -1463,8 +1466,80 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
             }
         }
+        // Opt-in local telemetry. CSV remains authoritative. There is no network,
+        // command input, account identifier or checkpoint dependency here.
+        [NinjaScriptProperty]
+        [Display(Name="Write Strategy Monitor status",GroupName="EdgeLab deployment",Order=20,
+            Description="Write a small .pulse next to this instance's CSV every three seconds. No order permissions.")]
+        public bool WriteMonitorStatus {get;set;}
+        string pulsePath;
+        System.Threading.Timer pulseTimer;
+        int pulseBusy,logRows;
+        double monitorMark;
+        DateTime monitorMarkTime;
+        void StartPulse(){
+            if(!WriteMonitorStatus)return;
+            try{pulseTimer=new System.Threading.Timer(RequestPulse,null,1000,3000);}
+            catch(Exception){Print(Name+" | Local status unavailable. CSV logging continues.");}
+        }
+        void RequestPulse(object unused){
+            if(System.Threading.Interlocked.Exchange(ref pulseBusy,1)!=0)return;
+            try{TriggerCustomEvent(CapturePulse,null);}
+            catch(Exception){System.Threading.Interlocked.Exchange(ref pulseBusy,0);}
+        }
+        // Capture on NinjaTrader's event thread. Skip busy intervals, never
+        // back up tasks behind a slow disk. Staleness is evaluated by the viewer.
+        void CapturePulse(object unused){
+            bool queuedWrite=false;
+            try{
+                string path,value;
+                lock(monitoring?monitorSync:safetySync){
+                    if(pulseTimer==null || State!=State.Realtime || writer==null || logRows==0)return;
+                    path=pulsePath;
+                    value=MonitorSnapshot(DateTime.UtcNow);
+                }
+                queuedWrite=System.Threading.ThreadPool.QueueUserWorkItem(_=>{
+                    try{SavePulse(path,value);}catch(Exception){} // best effort, cannot affect execution
+                    finally{System.Threading.Interlocked.Exchange(ref pulseBusy,0);}
+                });
+            }catch(Exception){}
+            finally{if(!queuedWrite)System.Threading.Interlocked.Exchange(ref pulseBusy,0);}
+        }
+        internal static void SavePulse(string path,string value){
+            string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                File.WriteAllText(tmp,value);
+                if(File.Exists(path))File.Replace(tmp,path,null);
+                else File.Move(tmp,path);
+            }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        }
+        internal string MonitorSnapshot(DateTime now){
+            var connection=boundAccount==null?null:boundAccount.Connection;
+            bool connected=connection!=null && connection.Status==ConnectionStatus.Connected && SameConnection(connection);
+            bool locked=parked || dataParked || (qualified && !keepTrading);
+            string status=halted?"Halted":finished?"Complete":!connected?"Disconnected":monitoring?"ReadOnly":
+                !armed?"Observe":closing?"TimeExit":requested>0?"EntryPending":open>0?"InPosition":
+                lease!=null && lease.Pending?"Reconciling":closedDay?"Closed":locked?"Locked":
+                day==DateTime.MinValue?"Waiting":pending!=null?"SignalPending":"Armed";
+            string result=string.Format(inv,"ELM1 utc={0} rows={1} state={2} connected={3} route={4} build={5} phase={6} nq={7:yyyyMMddHHmmss} mnq={8:yyyyMMddHHmmss}",
+                new DateTimeOffset(now).ToUnixTimeMilliseconds(),logRows,status,connected,route,Build,policy.Phase,lastNQ,lastMNQ);
+            if(monitoring || !armed || halted)return result;
+            int ceiling=locked || closedDay || finished || day==DateTime.MinValue || !connected || open>0 ||
+                requested>0 || closing || lease.Pending ? 0 : Rules.Size(Policy,policy.Funded,Room(),net-starting,1);
+            result+=string.Format(inv," ceiling={0} open={1} pending={2} side={3} covered={4} today={5} parked={6} dataParked={7} qualified={8}",
+                ceiling,open,Math.Max(0,requested-received),direction,open>0 && book!=null && book.Covered(open),net-starting,parked,dataParked,qualified);
+            if(open>0){
+                result+=" avg="+average.ToString("R",inv);
+                if(monitorMarkTime.Date==day && monitorMark>0)
+                    result+=string.Format(inv," mark={0} markAt={1:yyyyMMddHHmmss} unrealized={2}",
+                        monitorMark,monitorMarkTime,(monitorMark-average)*direction*2*open-2*open);
+            }
+            return result;
+        }
+
         string OpenLog(){
             string path=Path.Combine(logDirectory,(monitoring?"Monitor-":snapshot==null?"V6E2-":"ELBP1-")+Expiry+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".csv");
+            logRows=0;pulsePath=path+".pulse";
             writer=new StreamWriter(path,false);writer.AutoFlush=true;
             writer.WriteLine(monitoring?"TimeET,Event,Detail":"TimeET,Event,Detail,Net,BestClose,RemainingAtFlat");
             return path;
@@ -1512,6 +1587,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
         double Room(){return net-Rules.Floor(bestClose);}
         void Log(DateTime time,string evt,string detail){
+            if(writer!=null)logRows++;
             if(monitoring){
                 if(writer!=null)writer.WriteLine(string.Format(inv,"{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2}",time,evt,detail.Replace(',',' ').Replace('\n',' ').Replace('\r',' ')));
                 return;
@@ -1847,7 +1923,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                     }
                     int count=series==0?++lateMNQ:++lateNQ;
                     if(count==1)Log(t,"Late",update.Instrument.FullName+" previous="+previous.ToString("HH:mm:ss.fffffff",inv));
-                }else if(series==0)lastMNQ=t;else lastNQ=t;
+                }else if(series==0){
+                    lastMNQ=t;
+                    if(pulseTimer!=null){monitorMark=update.Price;monitorMarkTime=t;}
+                }else lastNQ=t;
                 if(day!=t.Date){
                     if(exposed || (day!=DateTime.MinValue && !closedDay && net!=starting)){
                         Fault(t,"Previous session incomplete");return;

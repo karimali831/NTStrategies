@@ -1012,6 +1012,30 @@ namespace NinjaTrader.NinjaScript.Strategies
             a.Tick(pair,at.AddHours(9).AddSeconds(1),100000);
         }
         static int Occurrences(string s,string tag){return s.Split(new[]{tag},StringSplitOptions.None).Length-1;}
+        static void PulseChecks(){
+            var first=AnnualPlayback.First;
+            var a=Segment("auto","LocalStatus");
+            Check(!a.WriteMonitorStatus,"Local status is opt-in");
+            PairedDay(a,first);
+            var log=Finish(a);
+            var wall=new DateTime(2026,12,28,12,0,0,DateTimeKind.Utc);
+            var b=Segment("auto","LocalStatus2",x=>x.WriteMonitorStatus=true);
+            PairedDay(b,first);
+            var snapshot=b.MonitorSnapshot(wall);
+            Check(snapshot.Contains("state=Closed") && snapshot.Contains("open=0") &&
+                snapshot.Contains("route=Playback101") && !snapshot.Contains("LocalStatus2"),snapshot);
+            var path=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"demo.pulse");
+            NinjexSwingVwapPortfolio.SavePulse(path,"old");
+            NinjexSwingVwapPortfolio.SavePulse(path,snapshot);
+            Check(File.ReadAllText(path)==snapshot,"Pulse replacement");
+            Check(Finish(b).Replace("LocalStatus2","LocalStatus")==log,"Local status changed replay");
+            var observed=Monitor("StatusPrivate",x=>x.WriteMonitorStatus=true);
+            snapshot=observed.MonitorSnapshot(wall);
+            Check(snapshot.Contains("state=ReadOnly") && !snapshot.Contains("StatusPrivate") &&
+                !snapshot.Contains("open=") && observed.orders==0,snapshot);
+            Finish(observed);
+            Console.WriteLine("PASS: opt-in status, CSV parity, atomic replacement and account privacy");
+        }
         static void ResilienceChecks(){
             string root=Path.Combine(NinjaTrader.Core.Globals.UserDataDir,"NinjexData","EdgeLab","V6E");
             var first=AnnualPlayback.First;
@@ -1592,6 +1616,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             AnnualChecks();
             AutomaticChecks();
             ResilienceChecks();
+            PulseChecks();
             PartialDecemberChecks();
             var a=Start();
             a.Account.Connection.Status=ConnectionStatus.Disconnected;
