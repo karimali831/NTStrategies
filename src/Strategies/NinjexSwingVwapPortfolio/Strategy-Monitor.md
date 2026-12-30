@@ -2,6 +2,25 @@
 
 The existing V6E2, ELBP1 and Monitor CSV files work without replacing an active strategy. EdgeLab can review a saved file, or follow the V6E folder in a supported desktop browser on the same machine. An old log cannot prove current connection health.
 
+## Forward signal history
+
+EL-08C.8G records the latest Sim101 NQ context separately from execution status. A new Session resets the display. A saved snapshot describes the last recorded event only.
+
+| Event | Interpretation |
+| --- | --- |
+| SignalLive | Normal live capture or a short restart with saved context. Check the reported gap count. |
+| Warmup | Entry ideas have been cleared. The strategy is collecting live ticks and verifying an earlier NQ interval. |
+| WarmupReady | The rebuilt minutes and buffered live prints are in the model. Only later confirmations may produce new entries. |
+| WarmupBlocked | Read the reason and the accompanying Gap. Check provider history, connection and the simulator before retrying. |
+
+The optional heartbeat reports WaitingForNQ or Warming with a zero size ceiling. Daily locks and safety states take precedence. Verify the heartbeat is current and independently check the account, bid/ask and protective orders in NinjaTrader.
+
+## Annual replay entry diagnostics
+
+EL-08C.8F writes the primary expiry in the startup detail. A primary readiness halt happens before the entry marker is created. For a restart, use the [annual contract table](EL-08C.md#choose-the-primary-when-enabling-an-instance). Annual instances enable native order tracing in NinjaScript Output. Read the first warning for the matching entry tag.
+
+A ten-second market-time timeout reports the confirmed fill quantity. The strategy reports an ignored order only when it sees a matching native trace. Otherwise distinguish missing acknowledgement, an order update without execution and a partial fill. Trace wording can vary. Check the platform log for the reason. A timeout retains the interlock, even if the simulator was subsequently reset. The monitor never clears it or resubmits an order.
+
 ## Optional status for future instances
 
 With the instance stopped, compile the strategy and turn on **Write Strategy Monitor status** under EdgeLab deployment. It defaults off. Select the normal execution route independently. The strategy never connects to the dashboard or receives commands. A three-second timer coalesces snapshots. A single background writer replaces the matching `.csv.pulse` file in the V6E folder. The pulse has no provider account number, credential, chart path or execution authority. A slow or unavailable writer can leave stale data. It never replaces an event log, safety marker or checkpoint.
